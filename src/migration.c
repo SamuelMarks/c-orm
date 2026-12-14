@@ -7,6 +7,7 @@
 
 /* clang-format off */
 #include "c_orm_safe_crt.h"
+#include "c_orm_fs.h"
 #include "migration.h"
 
 #include <stdio.h>
@@ -65,45 +66,34 @@ c_orm_error_t migration_statements_free(struct MigrationStatements *out) {
 }
 
 /**
- * @brief Reads a migration file into a c-orm heap buffer.
+ * @brief Reads a migration file into a c-orm heap buffer via `c_orm_fs`.
  * @param filepath Path to the migration `.sql` file.
  * @param out_data Output NUL-terminated buffer (`NULL` when empty).
  * @param out_size Output byte length (`0` when empty).
- * @return C_ORM_OK on success, C_ORM_ERROR_NOT_FOUND on open failure, or
- * C_ORM_ERROR_MEMORY on allocation failure.
+ * @return C_ORM_OK on success, C_ORM_ERROR_NOT_FOUND on missing/unreadable
+ * file, or C_ORM_ERROR_MEMORY on allocation failure.
  */
 static c_orm_error_t migration_read_file_text(const char *filepath,
                                               char **out_data,
                                               size_t *out_size) {
-  FILE *fp = NULL;
-  long flen;
-  size_t nread;
-  char *buf = NULL;
+  c_orm_uint64_t fsz = 0;
   c_orm_error_t rc;
 
-  rc = C_ORM_FOPEN(&fp, filepath, "rb");
+  *out_data = NULL;
+  *out_size = 0;
+  rc = c_orm_fs_file_size(filepath, &fsz);
   if (rc != C_ORM_OK) {
-    return C_ORM_ERROR_NOT_FOUND;
+    return (rc == C_ORM_ERROR_MEMORY) ? C_ORM_ERROR_MEMORY
+                                      : C_ORM_ERROR_NOT_FOUND;
   }
-  fseek(fp, 0, SEEK_END);
-  flen = ftell(fp);
-  rewind(fp);
-  if (flen <= 0) {
-    fclose(fp);
-    *out_data = NULL;
-    *out_size = 0;
+  if (fsz == 0U) {
     return C_ORM_OK;
   }
-  rc = c_orm_system_malloc((size_t)flen + 1, (void **)&buf);
+  rc = c_orm_fs_read_file_text(filepath, out_data, out_size);
   if (rc != C_ORM_OK) {
-    fclose(fp);
-    return rc;
+    return (rc == C_ORM_ERROR_MEMORY) ? C_ORM_ERROR_MEMORY
+                                      : C_ORM_ERROR_NOT_FOUND;
   }
-  nread = fread(buf, 1, (size_t)flen, fp);
-  fclose(fp);
-  buf[nread] = '\0';
-  *out_data = buf;
-  *out_size = nread;
   return C_ORM_OK;
 }
 
@@ -153,7 +143,7 @@ c_orm_error_t parse_migration_file(const char *filepath,
   }
 
   if (file_size == 0) {
-    return C_ORM_OK;
+    return c_orm_system_free(file_data);
   }
 
   up_start = strstr(file_data, up_marker);

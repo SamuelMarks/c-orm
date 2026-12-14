@@ -9,6 +9,7 @@ extern "C" {
 
 /* clang-format off */
 #include "c_orm_safe_crt.h"
+#include "c_orm_fs.h"
 #include "c_orm_migrations.h"
 #include "functions/parse/fs.h"
 #include "migration.h"
@@ -317,8 +318,11 @@ TEST test_migration_runner_stubs(void) {
   ASSERT_EQ(C_ORM_ERROR_VALIDATION, create_migration_file("", "init"));
   ASSERT_EQ(C_ORM_ERROR_VALIDATION, create_migration_file(rdir, NULL));
   ASSERT_EQ(C_ORM_ERROR_VALIDATION, create_migration_file(rdir, ""));
-  ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
-            create_migration_file("/dev/null/nonexistent_dir", "init"));
+  ASSERT_EQ(C_ORM_OK,
+            c_orm_fs_write_file_text("test_mig_dir_blocker", "x", 0, 0));
+  ASSERT_EQ(C_ORM_ERROR_IO,
+            create_migration_file("test_mig_dir_blocker/sub", "init"));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_mig_dir_blocker", NULL));
 
   ASSERT_EQ(C_ORM_ERROR_VALIDATION, apply_migration(NULL));
   ASSERT_EQ(C_ORM_ERROR_VALIDATION, apply_migration(""));
@@ -351,7 +355,7 @@ TEST test_migration_runner_stubs(void) {
 
   ASSERT_EQ(C_ORM_ERROR_VALIDATION, seed_database(NULL));
   ASSERT_EQ(C_ORM_ERROR_VALIDATION, seed_database(""));
-  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, seed_database("nonexistent_seed.sql"));
+  ASSERT_EQ(C_ORM_ERROR_NOT_FOUND, seed_database("nonexistent_seed.sql"));
 
   /* Create boilerplate migration file unconditionally + OOM */
   ASSERT_EQ(C_ORM_OK, create_migration_file(cdir, "boilerplate"));
@@ -386,7 +390,14 @@ TEST test_migration_runner_stubs(void) {
             c_orm_set_allocators(mock_malloc_migration, old_r, old_f));
   alloc_countdown = 0;
   ASSERT_EQ(C_ORM_ERROR_MEMORY, create_migration_file(cdir, "oom_mig"));
+  alloc_countdown = 1;
+  ASSERT_EQ(C_ORM_ERROR_MEMORY, create_migration_file(cdir, "oom_mig"));
   ASSERT_EQ(C_ORM_OK, c_orm_set_allocators(old_m, old_r, old_f));
+#ifdef C_ORM_TEST_ALLOCATOR
+  c_orm_mock_fs_stream_fail = 2;
+  ASSERT_EQ(C_ORM_ERROR_IO, create_migration_file(cdir, "write_fail_mig"));
+  c_orm_mock_fs_stream_fail = 0;
+#endif
 
   /* Write concrete migration and seed fixtures */
   ASSERT_EQ(C_ORM_OK, C_ORM_FOPEN(&fp, mig_file, "wb"));
@@ -394,6 +405,18 @@ TEST test_migration_runner_stubs(void) {
         "KEY, name TEXT);\n-- DOWN\nDROP TABLE IF EXISTS runner_items;\n",
         fp);
   fclose(fp);
+#ifdef C_ORM_TEST_ALLOCATOR
+  {
+    struct MigrationStatements tmp_st;
+    c_orm_mock_cfs_fail = 1;
+    c_orm_mock_cfs_fail_errc = 0;
+    ASSERT_EQ(C_ORM_ERROR_MEMORY, parse_migration_file(mig_file, &tmp_st));
+    c_orm_mock_cfs_fail = 0;
+    c_orm_mock_fs_stream_fail = 1;
+    ASSERT_EQ(C_ORM_ERROR_NOT_FOUND, parse_migration_file(mig_file, &tmp_st));
+    c_orm_mock_fs_stream_fail = 0;
+  }
+#endif
 
   ASSERT_EQ(C_ORM_OK, C_ORM_FOPEN(&fp, empty_mig, "wb"));
   fputs("-- UP\n\n-- DOWN\n\n", fp);

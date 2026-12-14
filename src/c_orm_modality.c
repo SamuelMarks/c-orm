@@ -27,16 +27,14 @@ C_ORM_EXPORT c_orm_error_t c_orm_set_modality(c_orm_db_t *db,
     LOG_DEBUG("c_orm_set_modality: exit");
     return C_ORM_ERROR_MEMORY;
   }
+  rc = C_ORM_OK;
   if (modality != C_ORM_MODALITY_THREAD_POOL && db->modality_lock) {
     rc = c_orm_mutex_destroy(db->modality_lock);
     db->modality_lock = NULL;
-    if (rc != C_ORM_OK) {
-      return rc;
-    }
   }
   db->modality = modality;
   db->modality_ctx = ctx;
 
   LOG_DEBUG("c_orm_set_modality: exit");
-  return C_ORM_OK;
+  return rc;
 }

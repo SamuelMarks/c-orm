@@ -11,6 +11,7 @@ extern "C" {
 /* clang-format off */
 #include "c_orm_safe_crt.h"
 #include "c_orm_api.h"
+#include "c_orm_fs.h"
 #include "c_orm_sqlite.h"
 #define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
@@ -74,17 +75,13 @@ TEST test_cli_init(void) {
   (void)rc;
   (void)sys_rc;
 
-#ifdef _WIN32
-  sys_rc = system("rmdir /S /Q test_migrations_dir_init 2>nul");
-#else
-  sys_rc = system("rm -rf test_migrations_dir_init");
-#endif
-  ASSERT_EQ(0, sys_rc);
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_migrations_dir_init", NULL));
 
   rc = system(CLI_CMD " init --dir test_migrations_dir_init" DEV_NULL);
   ASSERT_EQ(0, rc);
   rc = system(CLI_CMD " init --dir test_migrations_dir_init" DEV_NULL);
   ASSERT_EQ(0, rc);
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_migrations_dir_init", NULL));
   PASS();
 }
 
@@ -182,18 +179,10 @@ TEST test_cli_migrate(void) {
   sys_rc = system(CLI_CMD " status --db test_cli_exec.db" DEV_NULL);
   ASSERT_EQ(0, sys_rc);
 
-#ifdef _WIN32
-  sys_rc = system("mkdir test_migrations_dir 2>nul");
-  rc = system("mkdir real_migrations_cli 2>nul");
-  rc = system("mkdir empty_migrations_cli 2>nul");
-  rc = system("mkdir bad_rollback_cli 2>nul");
-#else
-  sys_rc = system("mkdir -p test_migrations_dir 2>/dev/null");
-  rc = system("mkdir -p real_migrations_cli 2>/dev/null");
-  rc = system("mkdir -p empty_migrations_cli 2>/dev/null");
-  rc = system("mkdir -p bad_rollback_cli 2>/dev/null");
-#endif
-  ASSERT_EQ(0, sys_rc);
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_migrations_dir"));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("real_migrations_cli"));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("empty_migrations_cli"));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("bad_rollback_cli"));
 
   ASSERT_EQ(C_ORM_OK,
             C_ORM_FOPEN(&f1, "test_migrations_dir/1_test.up.sql", "w"));
@@ -263,15 +252,9 @@ TEST test_cli_rollback(void) {
   rc = system(CLI_CMD " rollback" DEV_NULL);
   ASSERT_NEQ(0, rc);
 
-#ifdef _WIN32
-  sys_rc = system("mkdir real_migrations_cli 2>nul");
-  sys_rc = system("mkdir empty_migrations_cli 2>nul");
-  sys_rc = system("mkdir bad_rollback_cli 2>nul");
-#else
-  sys_rc = system("mkdir -p real_migrations_cli 2>/dev/null");
-  sys_rc = system("mkdir -p empty_migrations_cli 2>/dev/null");
-  sys_rc = system("mkdir -p bad_rollback_cli 2>/dev/null");
-#endif
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("real_migrations_cli"));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("empty_migrations_cli"));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("bad_rollback_cli"));
   ASSERT_EQ(C_ORM_OK,
             C_ORM_FOPEN(&fp, "real_migrations_cli/1_test.up.sql", "w"));
   ASSERT(fp != NULL);
@@ -294,7 +277,7 @@ TEST test_cli_rollback(void) {
   fprintf(fp, "INVALID SQL SYNTAX;\n");
   fclose(fp);
 
-  remove("test_cli_rollback_exec.db");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_cli_rollback_exec.db", NULL));
   sys_rc = system(CLI_CMD " migrate --db test_cli_rollback_exec.db --dir "
                           "real_migrations_cli" DEV_NULL);
   ASSERT_EQ(0, sys_rc);
@@ -308,7 +291,7 @@ TEST test_cli_rollback(void) {
   ASSERT_EQ(0, sys_rc);
 
   /* Test rollback failure by using the bad_rollback_cli mock */
-  remove("test_cli_bad_rollback.db");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_cli_bad_rollback.db", NULL));
   sys_rc = system(
       CLI_CMD
       " migrate --db test_cli_bad_rollback.db --dir bad_rollback_cli" DEV_NULL);
@@ -327,21 +310,11 @@ TEST test_cli_rollback(void) {
   rc = system(CLI_CMD " rollback --db invalid_path/file.db" DEV_NULL);
   ASSERT_NEQ(0, rc);
 
-  remove("real_migrations_cli/1_test.up.sql");
-  remove("real_migrations_cli/1_test.down.sql");
-  remove("bad_rollback_cli/1_bad.up.sql");
-  remove("bad_rollback_cli/1_bad.down.sql");
-  remove("test_cli_rollback_exec.db");
-  remove("test_cli_bad_rollback.db");
-#ifdef _WIN32
-  sys_rc = system("rmdir real_migrations_cli 2>nul");
-  sys_rc = system("rmdir empty_migrations_cli 2>nul");
-  sys_rc = system("rmdir bad_rollback_cli 2>nul");
-#else
-  sys_rc = system("rmdir real_migrations_cli 2>/dev/null");
-  sys_rc = system("rmdir empty_migrations_cli 2>/dev/null");
-  sys_rc = system("rmdir bad_rollback_cli 2>/dev/null");
-#endif
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("real_migrations_cli", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("empty_migrations_cli", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("bad_rollback_cli", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_cli_rollback_exec.db", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_cli_bad_rollback.db", NULL));
 
   PASS();
 }
@@ -367,7 +340,7 @@ TEST test_cli_status(void) {
   sys_rc = system("C_ORM_DB_URL=test_cli_exec.db " CLI_CMD " status" DEV_NULL);
   ASSERT_EQ(0, sys_rc);
 
-  remove("bad_schema.db");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("bad_schema.db", NULL));
   ASSERT_EQ(C_ORM_OK, c_orm_sqlite_connect("bad_schema.db", &db));
   ASSERT_EQ(C_ORM_OK, c_orm_execute_raw(
                           db, "CREATE TABLE _c_orm_migrations(id INTEGER);"));
@@ -378,7 +351,10 @@ TEST test_cli_status(void) {
 
   rc = system(CLI_CMD " status --db /dev/null/invalid.db" DEV_NULL);
   ASSERT_NEQ(0, rc);
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("bad_schema.db", NULL));
 #endif
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_cli_exec.db", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_migrations_dir", NULL));
   PASS();
 }
 
@@ -417,12 +393,7 @@ TEST test_cli_exec_sql2c(void) {
   rc = system(CLI_CMD " sql2c" DEV_NULL);
   ASSERT_NEQ(0, rc);
 
-#ifdef _WIN32
-  sys_rc = system("mkdir test_out" DEV_NULL);
-#else
-  sys_rc = system("mkdir -p test_out");
-#endif
-  ASSERT_EQ(0, sys_rc);
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_out"));
 
   rc = system(CLI_CMD " sql2c test_schema.sql test_out" DEV_NULL);
 #ifndef __CYGWIN__
@@ -433,25 +404,28 @@ TEST test_cli_exec_sql2c(void) {
   ASSERT_NEQ(0, rc);
 
 #if !defined(_WIN32) && !defined(__CYGWIN__)
-  sys_rc = system("mkdir -p readonly_dir && chmod 555 readonly_dir");
-  ASSERT_EQ(0, sys_rc);
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("readonly_dir", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("readonly_dir"));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_set_permissions("readonly_dir", 0555U));
   rc = system(CLI_CMD " sql2c test_schema.sql readonly_dir" DEV_NULL);
-  sys_rc = system("chmod 777 readonly_dir && rm -rf readonly_dir");
-  ASSERT_EQ(0, sys_rc);
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_set_permissions("readonly_dir", 0777U));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("readonly_dir", NULL));
   ASSERT_NEQ(0, rc);
 
-  sys_rc = system("mkdir -p partial_readonly_dir");
-  ASSERT_EQ(0, sys_rc);
-  sys_rc = system("touch partial_readonly_dir/Models.c && chmod 444 "
-                  "partial_readonly_dir/Models.c");
-  ASSERT_EQ(0, sys_rc);
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("partial_readonly_dir", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_write_file_text("partial_readonly_dir/Models.c",
+                                               "", 1, 0));
+  ASSERT_EQ(C_ORM_OK,
+            c_orm_fs_set_permissions("partial_readonly_dir/Models.c", 0444U));
   rc = system(CLI_CMD " sql2c test_schema.sql partial_readonly_dir" DEV_NULL);
-  sys_rc = system(
-      "chmod 777 partial_readonly_dir/Models.c && rm -rf partial_readonly_dir");
-  ASSERT_EQ(0, sys_rc);
+  ASSERT_EQ(C_ORM_OK,
+            c_orm_fs_set_permissions("partial_readonly_dir/Models.c", 0777U));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("partial_readonly_dir", NULL));
   ASSERT_NEQ(0, rc);
 #endif
 
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_schema.sql", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_out", NULL));
   PASS();
 }
 /**
@@ -495,11 +469,10 @@ TEST test_cli_exec_copybook_and_db2_odbc(void) {
   rc = system(CLI_CMD " status --db odbc://DSN=NonExistentDsn9999" DEV_NULL);
   ASSERT_NEQ(0, rc);
 
-  remove("test_exec_in.cpy");
-  remove("test_exec_out.sql");
-  remove("test_exec_out.cpy");
-  remove("test_exec_cpy_out/Models.h");
-  remove("test_exec_cpy_out/Models.c");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_exec_in.cpy", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_exec_out.sql", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_exec_out.cpy", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_exec_cpy_out", NULL));
   PASS();
 }
 #endif

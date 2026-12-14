@@ -2388,6 +2388,7 @@ TEST test_query_sql_append_oom_branches(void) {
   c_orm_ast_select_t *sel_node;
   c_orm_ast_node_t *raw_left = NULL;
   c_orm_ast_node_t *tmp = NULL;
+  c_orm_ast_operator_t u_op;
   char *sql = NULL;
   c_orm_error_t err;
 
@@ -2438,15 +2439,12 @@ TEST test_query_sql_append_oom_branches(void) {
 
   /* Unary operator without right operand */
   q->col(q, "u.deleted_at", &raw_left);
-  {
-    c_orm_ast_operator_t u_op;
-    memset(&u_op, 0, sizeof(u_op));
-    u_op.base.type = C_ORM_AST_NODE_OPERATOR;
-    u_op.left = raw_left;
-    u_op.op = "IS NULL";
-    u_op.right = NULL;
-    q->and_where(q, (c_orm_ast_node_t *)&u_op);
-  }
+  memset(&u_op, 0, sizeof(u_op));
+  u_op.base.type = C_ORM_AST_NODE_OPERATOR;
+  u_op.left = raw_left;
+  u_op.op = "IS NULL";
+  u_op.right = NULL;
+  q->and_where(q, (c_orm_ast_node_t *)&u_op);
 
   q->eq(q, "u.verified", "1", 0, &tmp);
   q->group(q, tmp, &tmp);
@@ -4038,10 +4036,72 @@ TEST test_fluent_dml_lock_decimal_and_sql_db2(void) {
         }
       }
 
-      /* 4. c_orm_ast_clone_node child OOMs with >4096 payloads */
+      /* 4. c_orm_ast_clone_node child OOMs with >4096 payloads + arena-spill
+       * OOMs on group_by, with, from_alias, and between */
+      ASSERT_EQ(C_ORM_OK, c_orm_query_new(&sp_inner));
+      ASSERT_EQ(C_ORM_OK, sp_inner->select_(sp_inner, sp_big));
+      ASSERT_EQ(C_ORM_OK, sp_inner->from(sp_inner, sp_big));
+      {
+        size_t fill;
+        for (fill = 4032; fill <= 4088; fill += 8) {
+          ASSERT_EQ(C_ORM_OK, c_orm_query_new(&sp_aq));
+          ASSERT_EQ(C_ORM_OK, c_orm_arena_alloc(sp_aq->arena, fill, &sp_pad));
+          oom_active = 1;
+          oom_countdown = 0;
+          sp_aq->group_by(sp_aq, "g");
+          oom_active = 0;
+          ASSERT_EQ(C_ORM_OK, c_orm_query_free(sp_aq));
+
+          ASSERT_EQ(C_ORM_OK, c_orm_query_new(&sp_aq));
+          ASSERT_EQ(C_ORM_OK, c_orm_arena_alloc(sp_aq->arena, fill, &sp_pad));
+          oom_active = 1;
+          oom_countdown = 0;
+          sp_aq->with(sp_aq, "w", sp_inner);
+          oom_active = 0;
+          ASSERT_EQ(C_ORM_OK, c_orm_query_free(sp_aq));
+
+          ASSERT_EQ(C_ORM_OK, c_orm_query_new(&sp_aq));
+          ASSERT_EQ(C_ORM_OK, c_orm_arena_alloc(sp_aq->arena, fill, &sp_pad));
+          oom_active = 1;
+          oom_countdown = 0;
+          sp_aq->from_alias(sp_aq, "t", "a");
+          oom_active = 0;
+          ASSERT_EQ(C_ORM_OK, c_orm_query_free(sp_aq));
+
+          ASSERT_EQ(C_ORM_OK, c_orm_query_new(&sp_aq));
+          ASSERT_EQ(C_ORM_OK, c_orm_arena_alloc(sp_aq->arena, fill, &sp_pad));
+          oom_active = 1;
+          oom_countdown = 0;
+          sp_aq->between(sp_aq, "c", "1", "9", 0, &sp_an);
+          oom_active = 0;
+          ASSERT_EQ(C_ORM_OK, c_orm_query_free(sp_aq));
+        }
+        for (sp_step = 0; sp_step < 4; ++sp_step) {
+          ASSERT_EQ(C_ORM_OK, c_orm_query_new(&sp_aq));
+          oom_active = 1;
+          oom_countdown = sp_step;
+          sp_aq->between(sp_aq, "c", sp_big, sp_big, 0, &sp_an);
+          oom_active = 0;
+          ASSERT_EQ(C_ORM_OK, c_orm_query_free(sp_aq));
+
+          ASSERT_EQ(C_ORM_OK, c_orm_query_new(&sp_aq));
+          oom_active = 1;
+          oom_countdown = sp_step;
+          sp_aq->with(sp_aq, "w", sp_inner);
+          oom_active = 0;
+          ASSERT_EQ(C_ORM_OK, c_orm_query_free(sp_aq));
+        }
+      }
+
       ASSERT_EQ(C_ORM_OK, c_orm_query_new(&sp_aq));
       ASSERT_EQ(C_ORM_OK, sp_aq->select_(sp_aq, sp_big));
       ASSERT_EQ(C_ORM_OK, sp_aq->from(sp_aq, sp_big));
+      ASSERT_EQ(C_ORM_OK, sp_aq->group_by(sp_aq, sp_big));
+      ASSERT_EQ(C_ORM_OK, sp_aq->order_by(sp_aq, sp_big, 0));
+      ASSERT_EQ(C_ORM_OK, sp_aq->insert_into(sp_aq, sp_big));
+      ASSERT_EQ(C_ORM_OK, sp_aq->update_table(sp_aq, sp_big));
+      ASSERT_EQ(C_ORM_OK, sp_aq->delete_from(sp_aq, sp_big));
+      ASSERT_EQ(C_ORM_OK, sp_aq->returning(sp_aq, sp_big));
       ASSERT_EQ(C_ORM_OK, sp_aq->raw(sp_aq, sp_big, &sp_an));
       ASSERT_EQ(C_ORM_OK, sp_aq->group(sp_aq, sp_an, &sp_an2));
       ASSERT_EQ(C_ORM_OK, sp_aq->where(sp_aq, sp_an2));
@@ -4049,15 +4109,33 @@ TEST test_fluent_dml_lock_decimal_and_sql_db2(void) {
       ASSERT_EQ(C_ORM_OK, sp_aq->left_join(sp_aq, sp_big, sp_an));
       ASSERT_EQ(C_ORM_OK, sp_aq->eq(sp_aq, sp_big, sp_big, 1, &sp_an));
       ASSERT_EQ(C_ORM_OK, sp_aq->having(sp_aq, sp_an));
-      ASSERT_EQ(C_ORM_OK, c_orm_query_new(&sp_inner));
-      ASSERT_EQ(C_ORM_OK, sp_inner->select_(sp_inner, sp_big));
-      ASSERT_EQ(C_ORM_OK, sp_inner->from(sp_inner, sp_big));
       ASSERT_EQ(C_ORM_OK, sp_aq->subquery(sp_aq, sp_inner, sp_big, &sp_an));
       ASSERT_EQ(C_ORM_OK, sp_aq->and_where(sp_aq, sp_an));
       ASSERT_EQ(C_ORM_OK, sp_aq->exists(sp_aq, sp_inner, 0, &sp_an));
       ASSERT_EQ(C_ORM_OK, sp_aq->and_where(sp_aq, sp_an));
+      ASSERT_EQ(C_ORM_OK,
+                sp_aq->between(sp_aq, sp_big, sp_big, sp_big, 0, &sp_an));
+      ASSERT_EQ(C_ORM_OK, sp_aq->and_where(sp_aq, sp_an));
+      ASSERT_EQ(C_ORM_OK, sp_aq->func(sp_aq, sp_big, sp_big, sp_big, &sp_an));
+      ASSERT_EQ(C_ORM_OK, sp_aq->and_where(sp_aq, sp_an));
+      ASSERT_EQ(C_ORM_OK, sp_aq->cast_(sp_aq, sp_big, sp_big, &sp_an));
+      ASSERT_EQ(C_ORM_OK, sp_aq->and_where(sp_aq, sp_an));
+      ASSERT_EQ(C_ORM_OK,
+                sp_aq->window(sp_aq, sp_big, sp_big, sp_big, sp_big, &sp_an));
+      ASSERT_EQ(C_ORM_OK, sp_aq->and_where(sp_aq, sp_an));
       ASSERT_EQ(C_ORM_OK, sp_aq->lit(sp_aq, sp_big, 1, &sp_an));
-      ASSERT_EQ(C_ORM_OK, sp_aq->set_col(sp_aq, "col_a", sp_an));
+      ASSERT_EQ(C_ORM_OK, sp_aq->set_col(sp_aq, sp_big, sp_an));
+      /* Also ensure operator op > 4096 clone failure branch is covered */
+      {
+        c_orm_ast_node_t *cur_n = sp_aq->ast_head;
+        while (cur_n) {
+          if (cur_n->type == C_ORM_AST_NODE_WHERE) {
+            c_orm_ast_where_t *wn = (c_orm_ast_where_t *)cur_n;
+            ((c_orm_ast_operator_t *)wn->condition)->op = sp_big;
+          }
+          cur_n = cur_n->next;
+        }
+      }
 
       for (sp_step = 0;; ++sp_step) {
         oom_active = 1;
@@ -4069,7 +4147,7 @@ TEST test_fluent_dml_lock_decimal_and_sql_db2(void) {
           break;
         }
         oom_active = 0;
-        ASSERT(sp_step < 100);
+        ASSERT(sp_step < 250);
       }
 
       ASSERT_EQ(C_ORM_OK, c_orm_query_free(sp_inner));

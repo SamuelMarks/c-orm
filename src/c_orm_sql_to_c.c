@@ -274,11 +274,12 @@ c_orm_error_t sql_to_c_header_emit_body(FILE *fp,
         (char *)(size_t)k_s2c_c_types[s2c_calc_c_type_idx(col->type)];
     int nullable = s2c_calc_col_nullable(table, col);
     int is_str = S2C_IS_STRING_TYPE(col->type);
+    int is_blob = S2C_IS_BLOB_TYPE(col->type);
     if (!c_type) {
       c_type = (char *)(size_t) "void *";
     }
 
-    if (nullable && !is_str) {
+    if (nullable && !is_str && !is_blob) {
       /* Use pointer for nullable primitive types */
       fprintf(fp, "  /** @brief Column %s of table %s (nullable). */\n",
               col->name, table->name);
@@ -440,16 +441,16 @@ c_orm_error_t sql_to_c_source_emit(FILE *fp, const struct sql_table_t *table,
           struct_name, struct_name);
   fprintf(fp, "  c_orm_error_t rc;\n");
   fprintf(fp, "  if (!arr) return C_ORM_ERROR_MEMORY;\n");
+  fprintf(fp, "  arr->data = NULL;\n");
   fprintf(fp, "  arr->length = 0;\n");
-  fprintf(fp, "  arr->capacity = initial_capacity;\n");
+  fprintf(fp, "  arr->capacity = 0;\n");
   fprintf(fp, "  if (initial_capacity > 0) {\n");
   fprintf(fp,
           "    rc = c_orm_system_calloc(initial_capacity, sizeof(struct %s), "
           "(void **)&arr->data);\n    if (rc != C_ORM_OK) {\n      return "
           "rc;\n    }\n",
           struct_name);
-  fprintf(fp, "  } else {\n");
-  fprintf(fp, "    arr->data = NULL;\n");
+  fprintf(fp, "    arr->capacity = initial_capacity;\n");
   fprintf(fp, "  }\n");
   fprintf(fp, "  return C_ORM_OK;\n");
   fprintf(fp, "}\n\n");
@@ -473,16 +474,16 @@ c_orm_error_t sql_to_c_source_emit(FILE *fp, const struct sql_table_t *table,
               "  if (item->%s) {\n    c_orm_system_free(item->%s);\n    "
               "item->%s = NULL;\n  }\n",
               col->name, col->name, col->name);
-    } else if (nullable) {
-      fprintf(fp,
-              "  if (item->%s) {\n    c_orm_system_free(item->%s);\n    "
-              "item->%s = NULL;\n  }\n",
-              col->name, col->name, col->name);
     } else if (is_blob) {
       fprintf(fp,
               "  if (item->%s.data) {\n    c_orm_system_free(item->%s.data);\n"
               "    item->%s.data = NULL;\n    item->%s.size = 0;\n  }\n",
               col->name, col->name, col->name, col->name);
+    } else if (nullable) {
+      fprintf(fp,
+              "  if (item->%s) {\n    c_orm_system_free(item->%s);\n    "
+              "item->%s = NULL;\n  }\n",
+              col->name, col->name, col->name);
     }
   }
   fprintf(fp, "  return C_ORM_OK;\n");
@@ -523,8 +524,9 @@ c_orm_error_t sql_to_c_source_emit(FILE *fp, const struct sql_table_t *table,
     int needs_rc = 0;
     for (i = 0; i < table->n_columns; ++i) {
       int col_str = S2C_IS_STRING_TYPE(table->columns[i].type);
+      int col_blob = S2C_IS_BLOB_TYPE(table->columns[i].type);
       int col_null = s2c_calc_col_nullable(table, &table->columns[i]);
-      if (col_str || col_null) {
+      if (col_str || col_blob || col_null) {
         needs_rc = 1;
         break;
       }
@@ -540,6 +542,7 @@ c_orm_error_t sql_to_c_source_emit(FILE *fp, const struct sql_table_t *table,
     char *c_type =
         (char *)(size_t)k_s2c_c_types[s2c_calc_c_type_idx(col->type)];
     int is_str = S2C_IS_STRING_TYPE(col->type);
+    int is_blob = S2C_IS_BLOB_TYPE(col->type);
     int nullable = s2c_calc_col_nullable(table, col);
     if (!c_type) {
       c_type = (char *)(size_t) "void *";
@@ -552,6 +555,17 @@ c_orm_error_t sql_to_c_source_emit(FILE *fp, const struct sql_table_t *table,
               "C_ORM_OK) {\n      %s_free(dest);\n      return rc;\n    }\n",
               col->name, col->name, struct_name);
       fprintf(fp, "  } else {\n    dest->%s = NULL;\n  }\n", col->name);
+    } else if (is_blob) {
+      fprintf(fp, "  if (src->%s.data && src->%s.size > 0) {\n", col->name,
+              col->name);
+      fprintf(fp,
+              "    rc = c_orm_system_malloc(src->%s.size, &dest->%s.data);\n"
+              "    if (rc != C_ORM_OK) {\n      %s_free(dest);\n      return "
+              "rc;\n    }\n"
+              "    memcpy(dest->%s.data, src->%s.data, src->%s.size);\n"
+              "    dest->%s.size = src->%s.size;\n  }\n",
+              col->name, col->name, struct_name, col->name, col->name,
+              col->name, col->name, col->name);
     } else if (nullable) {
       fprintf(fp, "  if (src->%s) {\n", col->name);
       fprintf(fp,
@@ -965,9 +979,29 @@ s2c_emit_proj_field_free(FILE *fp, const char *indent,
   int is_blob = S2C_IS_BLOB_TYPE(field->type);
 
   if (field->is_array) {
-    fprintf(fp, "%sif (%s%s) { c_orm_system_free(%s%s); %s%s = NULL; }\n",
-            indent, access_prefix, field->name, access_prefix, field->name,
-            access_prefix, field->name);
+    if (is_str) {
+      fprintf(fp,
+              "%sif (%s%s) { size_t arr_i; for (arr_i = 0; arr_i < %s%s_count; "
+              "++arr_i) { c_orm_system_free(%s%s[arr_i]); } "
+              "c_orm_system_free(%s%s); %s%s = NULL; %s%s_count = 0; }\n",
+              indent, access_prefix, field->name, access_prefix, field->name,
+              access_prefix, field->name, access_prefix, field->name,
+              access_prefix, field->name, access_prefix, field->name);
+    } else if (is_blob) {
+      fprintf(fp,
+              "%sif (%s%s) { size_t arr_i; for (arr_i = 0; arr_i < %s%s_count; "
+              "++arr_i) { c_orm_system_free(%s%s[arr_i].data); } "
+              "c_orm_system_free(%s%s); %s%s = NULL; %s%s_count = 0; }\n",
+              indent, access_prefix, field->name, access_prefix, field->name,
+              access_prefix, field->name, access_prefix, field->name,
+              access_prefix, field->name, access_prefix, field->name);
+    } else {
+      fprintf(fp,
+              "%sif (%s%s) { c_orm_system_free(%s%s); %s%s = NULL; "
+              "%s%s_count = 0; }\n",
+              indent, access_prefix, field->name, access_prefix, field->name,
+              access_prefix, field->name, access_prefix, field->name);
+    }
   } else if (is_str && field->length == 0) {
     if (field->is_secure) {
       fprintf(fp,
@@ -1218,6 +1252,7 @@ sql_to_c_projection_hydrate_emit(FILE *fp, const cdd_c_query_projection_t *proj,
   fprintf(fp, "    cdd_c_variant_t *val;\n");
 
   fprintf(fp, "    if (!out_struct || !row) return C_ORM_ERROR_MEMORY;\n");
+  fprintf(fp, "    memset(out_struct, 0, sizeof(*out_struct));\n");
 
   for (i = 0; i < proj->n_fields; ++i) {
 
@@ -1272,10 +1307,10 @@ sql_to_c_projection_hydrate_emit(FILE *fp, const cdd_c_query_projection_t *proj,
 
         fprintf(fp,
                 "            if (C_ORM_STRNCPY(out_struct->%s, %u, "
-                "val->value.s_val, %u - 1) != C_ORM_OK) return "
-                "C_ORM_ERROR_OVERFLOW;\n",
+                "val->value.s_val, %u - 1) != C_ORM_OK) { %s_free(out_struct); "
+                "return C_ORM_ERROR_OVERFLOW; }\n",
                 field->name, (unsigned int)field->length,
-                (unsigned int)field->length);
+                (unsigned int)field->length, struct_name);
 
         fprintf(fp, "            out_struct->%s[%u - 1] = '\\0';\n",
                 field->name, (unsigned int)field->length);
@@ -1284,8 +1319,9 @@ sql_to_c_projection_hydrate_emit(FILE *fp, const cdd_c_query_projection_t *proj,
 
         fprintf(fp,
                 "            if (C_ORM_STRDUP(val->value.s_val, "
-                "&out_struct->%s) != C_ORM_OK) return C_ORM_ERROR_MEMORY;\n",
-                field->name);
+                "&out_struct->%s) != C_ORM_OK) { %s_free(out_struct); return "
+                "C_ORM_ERROR_MEMORY; }\n",
+                field->name, struct_name);
       }
 
       fprintf(fp, "        }\n");
@@ -1311,8 +1347,9 @@ sql_to_c_projection_hydrate_emit(FILE *fp, const cdd_c_query_projection_t *proj,
                   "val->value.b_val.data) {\n");
       fprintf(fp,
               "                if (c_orm_system_malloc(val->value.b_val.size, "
-              "&out_struct->%s.data) != C_ORM_OK) return C_ORM_ERROR_MEMORY;\n",
-              field->name);
+              "&out_struct->%s.data) != C_ORM_OK) { %s_free(out_struct); "
+              "return C_ORM_ERROR_MEMORY; }\n",
+              field->name, struct_name);
       fprintf(fp,
               "                memcpy(out_struct->%s.data, "
               "val->value.b_val.data, val->value.b_val.size);\n",

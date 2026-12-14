@@ -12,6 +12,7 @@
 #endif
 
 #include "c_orm_api.h"
+#include "c_orm_fs.h"
 #include "c_orm_sqlite.h"
 /* clang-format on */
 
@@ -74,36 +75,31 @@ c_orm_error_t run_dashboard_ops(c_orm_db_t *db, const char *sql) {
 
     rc = db->vtable->step(query, &has_row);
     if (rc != C_ORM_OK) {
-      fin_rc = db->vtable->finalize(query);
-      if (fin_rc != C_ORM_OK) {
-        return fin_rc;
-      }
-      return rc;
+      goto cleanup_query;
     }
     if (!has_row)
       break;
 
     rc = db->vtable->get_string(query, 0, &event_name);
     if (rc != C_ORM_OK) {
-      fin_rc = db->vtable->finalize(query);
-      if (fin_rc != C_ORM_OK) {
-        return fin_rc;
-      }
-      return rc;
+      goto cleanup_query;
     }
     rc = db->vtable->get_int32(query, 1, &total);
     if (rc != C_ORM_OK) {
-      fin_rc = db->vtable->finalize(query);
-      if (fin_rc != C_ORM_OK) {
-        return fin_rc;
-      }
-      return rc;
+      goto cleanup_query;
     }
 
     printf("Event Metric Output: %s -> %d\n", event_name, total);
   }
 
   return db->vtable->finalize(query);
+
+cleanup_query:
+  fin_rc = db->vtable->finalize(query);
+  if (fin_rc != C_ORM_OK) {
+    return fin_rc;
+  }
+  return rc;
 }
 
 /**
@@ -202,10 +198,9 @@ static c_orm_error_t dash_mock_step(c_orm_query_t *q, int *out_has) {
 static c_orm_error_t dash_mock_get_str(c_orm_query_t *q, int idx,
                                        const char **out_s) {
   struct dash_mock_query *mq = (struct dash_mock_query *)q;
-  (void)idx;
   if (mq->fail_mode == 2 || mq->fail_mode == 5)
     return C_ORM_ERROR_SQL;
-  *out_s = "click";
+  *out_s = &"click"[idx * 0];
   return C_ORM_OK;
 }
 
@@ -259,10 +254,10 @@ int main(void) {
   _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
 #endif
 
-  remove("dash_err_example.db");
+  failed |= (c_orm_fs_remove("dash_err_example.db", NULL) != C_ORM_OK);
   failed |= (run_dashboard_example("dash_err_example.db") != C_ORM_OK);
   failed |= (run_dashboard_example("dash_err_example.db") == C_ORM_OK);
-  remove("dash_err_example.db");
+  failed |= (c_orm_fs_remove("dash_err_example.db", NULL) != C_ORM_OK);
 
   failed |= (run_dashboard_example(":memory:") != C_ORM_OK);
   failed |= (run_dashboard_example(NULL) == C_ORM_OK);

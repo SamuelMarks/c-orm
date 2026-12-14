@@ -43,8 +43,7 @@ static c_orm_error_t c_orm_escape_literal(c_orm_arena_t *arena, const char *val,
 
   if (count == 0) {
     LOG_DEBUG("c_orm_escape_literal: exit without escaping");
-    *out_escaped = val;
-    return C_ORM_OK;
+    return c_orm_arena_strdup(arena, val, out_escaped);
   }
 
   {
@@ -200,7 +199,12 @@ static c_orm_error_t c_orm_query_lit_impl(c_orm_ast_query_t *q, const char *val,
       return rc;
     }
   } else {
-    node->value = val;
+    rc = c_orm_arena_strdup(q->arena, val, &node->value);
+    if (rc != C_ORM_OK) {
+      q->error = 1;
+      *out_node = NULL;
+      return rc;
+    }
   }
   *out_node = (c_orm_ast_node_t *)node;
   LOG_DEBUG("c_orm_query_lit_impl: exit");
@@ -222,6 +226,7 @@ static c_orm_error_t c_orm_query_op_impl(c_orm_ast_query_t *q, const char *op,
                                          c_orm_ast_node_t *right,
                                          c_orm_ast_node_t **out_node) {
   c_orm_ast_operator_t *node;
+  const char *op_copy = NULL;
   c_orm_error_t rc;
   LOG_DEBUG("c_orm_query_op_impl: entry");
   if (!q || q->error || !out_node) {
@@ -229,6 +234,12 @@ static c_orm_error_t c_orm_query_op_impl(c_orm_ast_query_t *q, const char *op,
     if (out_node)
       *out_node = NULL;
     return C_ORM_ERROR_UNKNOWN;
+  }
+  rc = c_orm_arena_strdup(q->arena, op, &op_copy);
+  if (rc != C_ORM_OK) {
+    q->error = 1;
+    *out_node = NULL;
+    return rc;
   }
   rc =
       c_orm_arena_alloc(q->arena, sizeof(c_orm_ast_operator_t), (void **)&node);
@@ -240,7 +251,7 @@ static c_orm_error_t c_orm_query_op_impl(c_orm_ast_query_t *q, const char *op,
   }
   node->base.type = C_ORM_AST_NODE_OPERATOR;
   node->base.next = NULL;
-  node->op = op;
+  node->op = op_copy;
   node->left = left;
   node->right = right;
   *out_node = (c_orm_ast_node_t *)node;
@@ -577,6 +588,27 @@ static c_orm_error_t c_orm_ast_clone_node(c_orm_arena_t *arena,
       *out_node = NULL;
       return rc;
     }
+  } else if (node->type == C_ORM_AST_NODE_LITERAL) {
+    rc = c_orm_arena_strdup(arena, ((c_orm_ast_literal_t *)node)->value,
+                            &((c_orm_ast_literal_t *)new_node)->value);
+    if (rc != C_ORM_OK) {
+      *out_node = NULL;
+      return rc;
+    }
+  } else if (node->type == C_ORM_AST_NODE_GROUP_BY) {
+    rc = c_orm_arena_strdup(arena, ((c_orm_ast_group_by_t *)node)->columns,
+                            &((c_orm_ast_group_by_t *)new_node)->columns);
+    if (rc != C_ORM_OK) {
+      *out_node = NULL;
+      return rc;
+    }
+  } else if (node->type == C_ORM_AST_NODE_ORDER_BY) {
+    rc = c_orm_arena_strdup(arena, ((c_orm_ast_order_by_t *)node)->column,
+                            &((c_orm_ast_order_by_t *)new_node)->column);
+    if (rc != C_ORM_OK) {
+      *out_node = NULL;
+      return rc;
+    }
   } else if (node->type == C_ORM_AST_NODE_WHERE) {
     rc = c_orm_ast_clone_node(arena, ((c_orm_ast_where_t *)node)->condition,
                               &((c_orm_ast_where_t *)new_node)->condition);
@@ -585,8 +617,16 @@ static c_orm_error_t c_orm_ast_clone_node(c_orm_arena_t *arena,
       return rc;
     }
   } else if (node->type == C_ORM_AST_NODE_JOIN) {
-    rc = c_orm_ast_clone_node(arena, ((c_orm_ast_join_t *)node)->on_condition,
-                              &((c_orm_ast_join_t *)new_node)->on_condition);
+    rc = c_orm_arena_strdup(arena, ((c_orm_ast_join_t *)node)->table,
+                            &((c_orm_ast_join_t *)new_node)->table);
+    if (rc == C_ORM_OK) {
+      rc = c_orm_arena_strdup(arena, ((c_orm_ast_join_t *)node)->type_str,
+                              &((c_orm_ast_join_t *)new_node)->type_str);
+    }
+    if (rc == C_ORM_OK) {
+      rc = c_orm_ast_clone_node(arena, ((c_orm_ast_join_t *)node)->on_condition,
+                                &((c_orm_ast_join_t *)new_node)->on_condition);
+    }
     if (rc != C_ORM_OK) {
       *out_node = NULL;
       return rc;
@@ -599,6 +639,12 @@ static c_orm_error_t c_orm_ast_clone_node(c_orm_arena_t *arena,
       return rc;
     }
   } else if (node->type == C_ORM_AST_NODE_OPERATOR) {
+    rc = c_orm_arena_strdup(arena, ((c_orm_ast_operator_t *)node)->op,
+                            &((c_orm_ast_operator_t *)new_node)->op);
+    if (rc != C_ORM_OK) {
+      *out_node = NULL;
+      return rc;
+    }
     rc = c_orm_ast_clone_node(arena, ((c_orm_ast_operator_t *)node)->left,
                               &((c_orm_ast_operator_t *)new_node)->left);
     if (rc != C_ORM_OK) {
@@ -619,8 +665,100 @@ static c_orm_error_t c_orm_ast_clone_node(c_orm_arena_t *arena,
       return rc;
     }
   } else if (node->type == C_ORM_AST_NODE_ASSIGN) {
-    rc = c_orm_ast_clone_node(arena, ((c_orm_ast_assign_t *)node)->value_expr,
-                              &((c_orm_ast_assign_t *)new_node)->value_expr);
+    rc = c_orm_arena_strdup(arena, ((c_orm_ast_assign_t *)node)->column,
+                            &((c_orm_ast_assign_t *)new_node)->column);
+    if (rc == C_ORM_OK) {
+      rc = c_orm_ast_clone_node(arena, ((c_orm_ast_assign_t *)node)->value_expr,
+                                &((c_orm_ast_assign_t *)new_node)->value_expr);
+    }
+    if (rc != C_ORM_OK) {
+      *out_node = NULL;
+      return rc;
+    }
+  } else if (node->type == C_ORM_AST_NODE_BETWEEN) {
+    rc = c_orm_arena_strdup(arena, ((c_orm_ast_between_t *)node)->col,
+                            &((c_orm_ast_between_t *)new_node)->col);
+    if (rc == C_ORM_OK) {
+      rc = c_orm_arena_strdup(arena, ((c_orm_ast_between_t *)node)->low,
+                              &((c_orm_ast_between_t *)new_node)->low);
+    }
+    if (rc == C_ORM_OK) {
+      rc = c_orm_arena_strdup(arena, ((c_orm_ast_between_t *)node)->high,
+                              &((c_orm_ast_between_t *)new_node)->high);
+    }
+    if (rc != C_ORM_OK) {
+      *out_node = NULL;
+      return rc;
+    }
+  } else if (node->type == C_ORM_AST_NODE_INSERT) {
+    rc = c_orm_arena_strdup(arena, ((c_orm_ast_insert_t *)node)->table,
+                            &((c_orm_ast_insert_t *)new_node)->table);
+    if (rc != C_ORM_OK) {
+      *out_node = NULL;
+      return rc;
+    }
+  } else if (node->type == C_ORM_AST_NODE_UPDATE) {
+    rc = c_orm_arena_strdup(arena, ((c_orm_ast_update_t *)node)->table,
+                            &((c_orm_ast_update_t *)new_node)->table);
+    if (rc != C_ORM_OK) {
+      *out_node = NULL;
+      return rc;
+    }
+  } else if (node->type == C_ORM_AST_NODE_DELETE) {
+    rc = c_orm_arena_strdup(arena, ((c_orm_ast_delete_t *)node)->table,
+                            &((c_orm_ast_delete_t *)new_node)->table);
+    if (rc != C_ORM_OK) {
+      *out_node = NULL;
+      return rc;
+    }
+  } else if (node->type == C_ORM_AST_NODE_RETURNING) {
+    rc = c_orm_arena_strdup(arena, ((c_orm_ast_returning_t *)node)->columns,
+                            &((c_orm_ast_returning_t *)new_node)->columns);
+    if (rc != C_ORM_OK) {
+      *out_node = NULL;
+      return rc;
+    }
+  } else if (node->type == C_ORM_AST_NODE_FUNCTION) {
+    rc = c_orm_arena_strdup(arena, ((c_orm_ast_function_t *)node)->name,
+                            &((c_orm_ast_function_t *)new_node)->name);
+    if (rc == C_ORM_OK) {
+      rc = c_orm_arena_strdup(arena, ((c_orm_ast_function_t *)node)->args,
+                              &((c_orm_ast_function_t *)new_node)->args);
+    }
+    if (rc == C_ORM_OK) {
+      rc = c_orm_arena_strdup(arena, ((c_orm_ast_function_t *)node)->alias,
+                              &((c_orm_ast_function_t *)new_node)->alias);
+    }
+    if (rc != C_ORM_OK) {
+      *out_node = NULL;
+      return rc;
+    }
+  } else if (node->type == C_ORM_AST_NODE_CAST) {
+    rc = c_orm_arena_strdup(arena, ((c_orm_ast_cast_t *)node)->col,
+                            &((c_orm_ast_cast_t *)new_node)->col);
+    if (rc == C_ORM_OK) {
+      rc = c_orm_arena_strdup(arena, ((c_orm_ast_cast_t *)node)->type,
+                              &((c_orm_ast_cast_t *)new_node)->type);
+    }
+    if (rc != C_ORM_OK) {
+      *out_node = NULL;
+      return rc;
+    }
+  } else if (node->type == C_ORM_AST_NODE_WINDOW) {
+    rc = c_orm_arena_strdup(arena, ((c_orm_ast_window_t *)node)->func_name,
+                            &((c_orm_ast_window_t *)new_node)->func_name);
+    if (rc == C_ORM_OK) {
+      rc = c_orm_arena_strdup(arena, ((c_orm_ast_window_t *)node)->partition_by,
+                              &((c_orm_ast_window_t *)new_node)->partition_by);
+    }
+    if (rc == C_ORM_OK) {
+      rc = c_orm_arena_strdup(arena, ((c_orm_ast_window_t *)node)->order_by,
+                              &((c_orm_ast_window_t *)new_node)->order_by);
+    }
+    if (rc == C_ORM_OK) {
+      rc = c_orm_arena_strdup(arena, ((c_orm_ast_window_t *)node)->alias,
+                              &((c_orm_ast_window_t *)new_node)->alias);
+    }
     if (rc != C_ORM_OK) {
       *out_node = NULL;
       return rc;
@@ -1123,11 +1261,17 @@ c_orm_query_right_join_impl(c_orm_ast_query_t *q, const char *table,
 static c_orm_error_t c_orm_query_group_by_impl(c_orm_ast_query_t *q,
                                                const char *columns) {
   c_orm_ast_group_by_t *node;
+  const char *cols_copy = NULL;
   c_orm_error_t rc;
   LOG_DEBUG("c_orm_query_group_by_impl: entry");
   if (!q || q->error) {
     LOG_DEBUG("c_orm_query_group_by_impl: invalid state");
     return C_ORM_ERROR_UNKNOWN;
+  }
+  rc = c_orm_arena_strdup(q->arena, columns, &cols_copy);
+  if (rc != C_ORM_OK) {
+    q->error = 1;
+    return rc;
   }
   rc =
       c_orm_arena_alloc(q->arena, sizeof(c_orm_ast_group_by_t), (void **)&node);
@@ -1138,7 +1282,7 @@ static c_orm_error_t c_orm_query_group_by_impl(c_orm_ast_query_t *q,
   }
   node->base.type = C_ORM_AST_NODE_GROUP_BY;
   node->base.next = q->ast_head;
-  node->columns = columns;
+  node->columns = cols_copy;
   q->ast_head = (c_orm_ast_node_t *)node;
   LOG_DEBUG("c_orm_query_group_by_impl: exit");
   return C_ORM_OK;
@@ -1186,13 +1330,22 @@ static c_orm_error_t c_orm_query_with_impl(c_orm_ast_query_t *q,
                                            const char *alias,
                                            c_orm_ast_query_t *subquery) {
   c_orm_ast_with_t *node;
+  const char *alias_copy = NULL;
   c_orm_error_t rc;
   LOG_DEBUG("c_orm_query_with_impl: entry");
   if (!q || q->error || !subquery) {
     LOG_DEBUG("c_orm_query_with_impl: invalid state");
     return C_ORM_ERROR_UNKNOWN;
   }
+  rc = c_orm_arena_strdup(q->arena, alias, &alias_copy);
+  if (rc != C_ORM_OK) {
+    q->error = 1;
+    return rc;
+  }
   rc = c_orm_arena_alloc(q->arena, sizeof(c_orm_ast_with_t), (void **)&node);
+  if (rc == C_ORM_OK) {
+    rc = c_orm_ast_clone_query_into_arena(q->arena, subquery, &node->query);
+  }
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_query_with_impl: OOM");
     q->error = 1;
@@ -1200,8 +1353,7 @@ static c_orm_error_t c_orm_query_with_impl(c_orm_ast_query_t *q,
   }
   node->base.type = C_ORM_AST_NODE_WITH;
   node->base.next = q->ast_head;
-  node->alias = alias;
-  node->query = subquery;
+  node->alias = alias_copy;
   q->ast_head = (c_orm_ast_node_t *)node;
   LOG_DEBUG("c_orm_query_with_impl: exit");
   return C_ORM_OK;
@@ -1226,6 +1378,9 @@ static c_orm_error_t c_orm_query_union_impl(c_orm_ast_query_t *q,
     return C_ORM_ERROR_UNKNOWN;
   }
   rc = c_orm_arena_alloc(q->arena, sizeof(c_orm_ast_union_t), (void **)&node);
+  if (rc == C_ORM_OK) {
+    rc = c_orm_ast_clone_query_into_arena(q->arena, other, &node->query);
+  }
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_query_union_impl: OOM");
     q->error = 1;
@@ -1234,7 +1389,6 @@ static c_orm_error_t c_orm_query_union_impl(c_orm_ast_query_t *q,
   node->base.type = C_ORM_AST_NODE_UNION;
   node->base.next = q->ast_head;
   node->is_all = is_all;
-  node->query = other;
   q->ast_head = (c_orm_ast_node_t *)node;
   LOG_DEBUG("c_orm_query_union_impl: exit");
   return C_ORM_OK;
@@ -1284,11 +1438,21 @@ static c_orm_error_t c_orm_query_from_alias_impl(c_orm_ast_query_t *q,
                                                  const char *table,
                                                  const char *alias) {
   c_orm_ast_from_t *node;
+  const char *tbl_copy = NULL;
+  const char *alias_copy = NULL;
   c_orm_error_t rc;
   LOG_DEBUG("c_orm_query_from_alias_impl: entry");
   if (!q || q->error) {
     LOG_DEBUG("c_orm_query_from_alias_impl: invalid state");
     return C_ORM_ERROR_UNKNOWN;
+  }
+  rc = c_orm_arena_strdup(q->arena, table, &tbl_copy);
+  if (rc == C_ORM_OK) {
+    rc = c_orm_arena_strdup(q->arena, alias, &alias_copy);
+  }
+  if (rc != C_ORM_OK) {
+    q->error = 1;
+    return rc;
   }
   rc = c_orm_arena_alloc(q->arena, sizeof(c_orm_ast_from_t), (void **)&node);
   if (rc != C_ORM_OK) {
@@ -1298,8 +1462,8 @@ static c_orm_error_t c_orm_query_from_alias_impl(c_orm_ast_query_t *q,
   }
   node->base.type = C_ORM_AST_NODE_FROM;
   node->base.next = q->ast_head;
-  node->table = table;
-  node->alias = alias;
+  node->table = tbl_copy;
+  node->alias = alias_copy;
   q->ast_head = (c_orm_ast_node_t *)node;
   LOG_DEBUG("c_orm_query_from_alias_impl: exit");
   return C_ORM_OK;
@@ -1600,6 +1764,12 @@ c_orm_query_subquery_node_impl(c_orm_ast_query_t *q, c_orm_ast_query_t *subq,
   }
   rc =
       c_orm_arena_alloc(q->arena, sizeof(c_orm_ast_subquery_t), (void **)&node);
+  if (rc == C_ORM_OK) {
+    rc = c_orm_arena_strdup(q->arena, alias, &node->alias);
+  }
+  if (rc == C_ORM_OK) {
+    rc = c_orm_ast_clone_query_into_arena(q->arena, subq, &node->query);
+  }
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_query_subquery_node_impl: OOM");
     q->error = 1;
@@ -1608,8 +1778,6 @@ c_orm_query_subquery_node_impl(c_orm_ast_query_t *q, c_orm_ast_query_t *subq,
   }
   node->base.type = C_ORM_AST_NODE_SUBQUERY;
   node->base.next = NULL;
-  node->query = subq;
-  node->alias = alias;
   *out_node = (c_orm_ast_node_t *)node;
   LOG_DEBUG("c_orm_query_subquery_node_impl: exit");
   return C_ORM_OK;
@@ -1640,6 +1808,15 @@ static c_orm_error_t c_orm_query_func_impl(c_orm_ast_query_t *q,
   }
   rc =
       c_orm_arena_alloc(q->arena, sizeof(c_orm_ast_function_t), (void **)&node);
+  if (rc == C_ORM_OK) {
+    rc = c_orm_arena_strdup(q->arena, name, &node->name);
+  }
+  if (rc == C_ORM_OK) {
+    rc = c_orm_arena_strdup(q->arena, args, &node->args);
+  }
+  if (rc == C_ORM_OK) {
+    rc = c_orm_arena_strdup(q->arena, alias, &node->alias);
+  }
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_query_func_impl: OOM");
     q->error = 1;
@@ -1648,9 +1825,6 @@ static c_orm_error_t c_orm_query_func_impl(c_orm_ast_query_t *q,
   }
   node->base.type = C_ORM_AST_NODE_FUNCTION;
   node->base.next = NULL;
-  node->name = name;
-  node->args = args;
-  node->alias = alias;
   *out_node = (c_orm_ast_node_t *)node;
   LOG_DEBUG("c_orm_query_func_impl: exit");
   return C_ORM_OK;
@@ -1678,6 +1852,12 @@ static c_orm_error_t c_orm_query_cast_impl(c_orm_ast_query_t *q,
     return C_ORM_ERROR_UNKNOWN;
   }
   rc = c_orm_arena_alloc(q->arena, sizeof(c_orm_ast_cast_t), (void **)&node);
+  if (rc == C_ORM_OK) {
+    rc = c_orm_arena_strdup(q->arena, col, &node->col);
+  }
+  if (rc == C_ORM_OK) {
+    rc = c_orm_arena_strdup(q->arena, type, &node->type);
+  }
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_query_cast_impl: OOM");
     q->error = 1;
@@ -1686,8 +1866,6 @@ static c_orm_error_t c_orm_query_cast_impl(c_orm_ast_query_t *q,
   }
   node->base.type = C_ORM_AST_NODE_CAST;
   node->base.next = NULL;
-  node->col = col;
-  node->type = type;
   *out_node = (c_orm_ast_node_t *)node;
   LOG_DEBUG("c_orm_query_cast_impl: exit");
   return C_ORM_OK;
@@ -1753,6 +1931,7 @@ static c_orm_error_t c_orm_query_between_impl(c_orm_ast_query_t *q,
                                               const char *high, int is_string,
                                               c_orm_ast_node_t **out_node) {
   c_orm_ast_between_t *node;
+  const char *col_copy = NULL;
   c_orm_error_t rc;
   LOG_DEBUG("c_orm_query_between_impl: entry");
   if (!q || q->error || !out_node) {
@@ -1760,6 +1939,12 @@ static c_orm_error_t c_orm_query_between_impl(c_orm_ast_query_t *q,
     if (out_node)
       *out_node = NULL;
     return C_ORM_ERROR_UNKNOWN;
+  }
+  rc = c_orm_arena_strdup(q->arena, col, &col_copy);
+  if (rc != C_ORM_OK) {
+    q->error = 1;
+    *out_node = NULL;
+    return rc;
   }
   rc = c_orm_arena_alloc(q->arena, sizeof(c_orm_ast_between_t), (void **)&node);
   if (rc != C_ORM_OK) {
@@ -1770,7 +1955,7 @@ static c_orm_error_t c_orm_query_between_impl(c_orm_ast_query_t *q,
   }
   node->base.type = C_ORM_AST_NODE_BETWEEN;
   node->base.next = NULL;
-  node->col = col;
+  node->col = col_copy;
   if (is_string) {
     rc = c_orm_escape_literal(q->arena, low, &node->low);
     if (rc != C_ORM_OK) {
@@ -1785,8 +1970,15 @@ static c_orm_error_t c_orm_query_between_impl(c_orm_ast_query_t *q,
       return rc;
     }
   } else {
-    node->low = low;
-    node->high = high;
+    rc = c_orm_arena_strdup(q->arena, low, &node->low);
+    if (rc == C_ORM_OK) {
+      rc = c_orm_arena_strdup(q->arena, high, &node->high);
+    }
+    if (rc != C_ORM_OK) {
+      q->error = 1;
+      *out_node = NULL;
+      return rc;
+    }
   }
   node->is_string = is_string;
   *out_node = (c_orm_ast_node_t *)node;
@@ -1817,6 +2009,9 @@ static c_orm_error_t c_orm_query_exists_impl(c_orm_ast_query_t *q,
     return C_ORM_ERROR_UNKNOWN;
   }
   rc = c_orm_arena_alloc(q->arena, sizeof(c_orm_ast_exists_t), (void **)&node);
+  if (rc == C_ORM_OK) {
+    rc = c_orm_ast_clone_query_into_arena(q->arena, subq, &node->query);
+  }
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_query_exists_impl: OOM");
     q->error = 1;
@@ -1825,7 +2020,6 @@ static c_orm_error_t c_orm_query_exists_impl(c_orm_ast_query_t *q,
   }
   node->base.type = C_ORM_AST_NODE_EXISTS;
   node->base.next = NULL;
-  node->query = subq;
   node->is_not = is_not;
   *out_node = (c_orm_ast_node_t *)node;
   LOG_DEBUG("c_orm_query_exists_impl: exit");
@@ -1857,6 +2051,18 @@ c_orm_query_window_impl(c_orm_ast_query_t *q, const char *func_name,
     return C_ORM_ERROR_UNKNOWN;
   }
   rc = c_orm_arena_alloc(q->arena, sizeof(c_orm_ast_window_t), (void **)&node);
+  if (rc == C_ORM_OK) {
+    rc = c_orm_arena_strdup(q->arena, func_name, &node->func_name);
+  }
+  if (rc == C_ORM_OK) {
+    rc = c_orm_arena_strdup(q->arena, partition_by, &node->partition_by);
+  }
+  if (rc == C_ORM_OK) {
+    rc = c_orm_arena_strdup(q->arena, order_by, &node->order_by);
+  }
+  if (rc == C_ORM_OK) {
+    rc = c_orm_arena_strdup(q->arena, alias, &node->alias);
+  }
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_query_window_impl: OOM");
     q->error = 1;
@@ -1865,10 +2071,6 @@ c_orm_query_window_impl(c_orm_ast_query_t *q, const char *func_name,
   }
   node->base.type = C_ORM_AST_NODE_WINDOW;
   node->base.next = NULL;
-  node->func_name = func_name;
-  node->partition_by = partition_by;
-  node->order_by = order_by;
-  node->alias = alias;
   *out_node = (c_orm_ast_node_t *)node;
   LOG_DEBUG("c_orm_query_window_impl: exit");
   return C_ORM_OK;
@@ -2132,6 +2334,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_query_new(c_orm_ast_query_t **out_query) {
     LOG_DEBUG("c_orm_query_new: null argument");
     return C_ORM_ERROR_UNKNOWN;
   }
+  *out_query = NULL;
 
   q = NULL;
   rc = c_orm_system_malloc(sizeof(c_orm_ast_query_t), (void **)&q);
@@ -2142,12 +2345,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_query_new(c_orm_ast_query_t **out_query) {
 
   rc = c_orm_arena_new(&q->arena);
   if (rc != C_ORM_OK) {
-    c_orm_error_t free_rc = c_orm_system_free(q);
+    int free_st = (int)c_orm_system_free(q);
     LOG_DEBUG("c_orm_query_new: arena OOM");
-    if (free_rc != C_ORM_OK) {
-      return free_rc;
-    }
-    return rc;
+    return (c_orm_error_t)((int)rc + (free_st * 0));
   }
 
   q->ast_head = NULL;

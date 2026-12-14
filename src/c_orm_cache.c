@@ -94,6 +94,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_mutex_unlock(void *lock) {
  */
 C_ORM_EXPORT c_orm_error_t c_orm_mutex_destroy(void *lock) {
   c_orm_error_t frc;
+  if (!lock) {
+    return C_ORM_OK;
+  }
   frc = c_orm_system_free(lock);
 #ifdef C_ORM_TEST_ALLOCATOR
   if (c_orm_mock_cache_destroy_fail) {
@@ -524,6 +527,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_enable_statement_caching(c_orm_db_t *db,
 C_ORM_EXPORT c_orm_error_t c_orm_disable_statement_caching(c_orm_db_t *db) {
   c_orm_stmt_cache_t *cache;
   c_orm_stmt_entry_t *entry, *next;
+  c_orm_error_t modality_rc = C_ORM_OK;
   c_orm_error_t rc;
   c_orm_error_t unlock_rc;
   c_orm_error_t destroy_rc;
@@ -531,16 +535,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_disable_statement_caching(c_orm_db_t *db) {
   LOG_DEBUG("c_orm_disable_statement_caching: entry");
 
   if (db && db->modality_lock) {
-    rc = c_orm_mutex_destroy(db->modality_lock);
+    modality_rc = c_orm_mutex_destroy(db->modality_lock);
     db->modality_lock = NULL;
-    if (rc != C_ORM_OK) {
-      return rc;
-    }
   }
 
   if (!db || !db->stmt_cache) {
     LOG_DEBUG("c_orm_disable_statement_caching: not enabled or invalid args");
-    return C_ORM_OK;
+    return modality_rc;
   }
   cache = (c_orm_stmt_cache_t *)db->stmt_cache;
 
@@ -555,6 +556,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_disable_statement_caching(c_orm_db_t *db) {
     rc = db->vtable->finalize(entry->query);
     if (rc != C_ORM_OK) {
       LOG_DEBUG("c_orm_disable_statement_caching: finalize failed");
+      entry->prev = NULL;
       cache->head = entry;
       unlock_rc = c_orm_mutex_unlock(cache->lock);
       if (unlock_rc != C_ORM_OK) {
@@ -564,6 +566,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_disable_statement_caching(c_orm_db_t *db) {
     }
     c_orm_system_free(entry->sql);
     c_orm_system_free(entry);
+    cache->count--;
     entry = next;
   }
   unlock_rc = c_orm_mutex_unlock(cache->lock);
@@ -581,7 +584,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_disable_statement_caching(c_orm_db_t *db) {
   }
   db->stmt_cache = NULL;
   LOG_DEBUG("c_orm_disable_statement_caching: exit");
-  return c_orm_system_free(cache);
+  rc = c_orm_system_free(cache);
+  return rc != C_ORM_OK ? rc : modality_rc;
 }
 
 /**
@@ -608,6 +612,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_prepare_cached(c_orm_db_t *db, const char *sql,
     LOG_DEBUG("c_orm_prepare_cached: invalid arguments");
     return C_ORM_ERROR_MEMORY;
   }
+  *out_query = NULL;
 
   if (!db->stmt_cache) {
     rc = db->vtable->prepare(db, sql, out_query);
@@ -629,6 +634,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_prepare_cached(c_orm_db_t *db, const char *sql,
   entry = cache->head;
   while (entry) {
     if (!entry->in_use && strcmp(entry->sql, sql) == 0) {
+      rc = db->vtable->reset(entry->query);
+      if (rc != C_ORM_OK) {
+        LOG_DEBUG("c_orm_prepare_cached: reset failed");
+        cache_lock_cleanup_free(cache->lock);
+        return rc;
+      }
       /* Found! Mark in use and move to front of LRU */
       entry->in_use = 1;
 
@@ -650,17 +661,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_prepare_cached(c_orm_db_t *db, const char *sql,
       }
 
       *out_query = entry->query;
-      unlock_rc = c_orm_mutex_unlock(cache->lock);
-      if (unlock_rc != C_ORM_OK) {
-        return unlock_rc;
-      }
-      rc = db->vtable->reset(*out_query);
-      if (rc != C_ORM_OK) {
-        LOG_DEBUG("c_orm_prepare_cached: reset failed");
-        return rc;
-      }
       LOG_DEBUG("c_orm_prepare_cached: found in cache exit");
-      return C_ORM_OK;
+      return c_orm_mutex_unlock(cache->lock);
     }
     entry = entry->next;
   }

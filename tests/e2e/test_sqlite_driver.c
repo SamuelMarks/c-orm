@@ -687,6 +687,12 @@ TEST test_c_orm_sqlite_decimal_and_error_branches(void) {
 
   /* Disconnect where both free(data) and free(db) fail */
   ASSERT_EQ(C_ORM_OK, c_orm_sqlite_connect(":memory:", &db));
+  {
+    c_orm_db_t no_data_db = *db;
+    no_data_db.driver_data = NULL;
+    ASSERT_EQ(C_ORM_ERROR_MEMORY,
+              db->vtable->prepare(&no_data_db, "SELECT 1", &q));
+  }
   sqlite_free_call_idx = 0;
   sqlite_free_fail_mask = 3u;
   ASSERT_EQ(C_ORM_ERROR_MEMORY, db->vtable->disconnect(db));

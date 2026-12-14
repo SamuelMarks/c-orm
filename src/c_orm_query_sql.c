@@ -614,9 +614,13 @@ static c_orm_error_t render_node(c_orm_ast_node_t *node,
       LOG_DEBUG("render_node: SQL generation failed for exists");
       return err;
     }
-    APPEND(subsql);
-    APPEND(")");
+    err = c_orm_string_builder_append(sb, subsql);
     c_orm_system_free(subsql);
+    subsql = NULL;
+    if (err != C_ORM_OK) {
+      return err;
+    }
+    APPEND(")");
     break;
   }
   case C_ORM_AST_NODE_SUBQUERY: {
@@ -628,13 +632,17 @@ static c_orm_error_t render_node(c_orm_ast_node_t *node,
       LOG_DEBUG("render_node: SQL generation failed for subquery");
       return err;
     }
-    APPEND(subsql);
+    err = c_orm_string_builder_append(sb, subsql);
+    c_orm_system_free(subsql);
+    subsql = NULL;
+    if (err != C_ORM_OK) {
+      return err;
+    }
     APPEND(")");
     if (sq->alias && sq->alias[0] != '\0') {
       APPEND(" AS ");
       APPEND(sq->alias);
     }
-    c_orm_system_free(subsql);
     break;
   }
   case C_ORM_AST_NODE_WINDOW: {
@@ -701,6 +709,8 @@ c_orm_query_to_sql(c_orm_ast_query_t *q, c_orm_dialect_t dialect,
   int has_with = 0;
   int has_group_by = 0;
   int has_order_by = 0;
+  size_t orig_param_count = 0;
+  int orig_params_empty = 0;
   c_orm_error_t rc;
   char *subsql = NULL;
 
@@ -710,6 +720,11 @@ c_orm_query_to_sql(c_orm_ast_query_t *q, c_orm_dialect_t dialect,
     LOG_DEBUG("c_orm_query_to_sql: null argument");
     rc = C_ORM_ERROR_UNKNOWN;
     return rc;
+  }
+  *out_sql = NULL;
+  if (out_params) {
+    orig_param_count = out_params->count;
+    orig_params_empty = (out_params->params == NULL) ? 1 : 0;
   }
 
   for (node = q->ast_head; node != NULL; node = node->next) {
@@ -1139,16 +1154,23 @@ c_orm_query_to_sql(c_orm_ast_query_t *q, c_orm_dialect_t dialect,
   if (heap_nodes) {
     c_orm_system_free(heap_nodes);
   }
-  rc = c_orm_string_builder_free(sb);
+  c_orm_string_builder_free(sb);
 
   LOG_DEBUG("c_orm_query_to_sql: exit");
-  return rc;
+  return C_ORM_OK;
 
 fail_to_sql:
   if (heap_nodes) {
     c_orm_system_free(heap_nodes);
   }
   c_orm_string_builder_free(sb);
+  if (out_params) {
+    if (orig_params_empty) {
+      qsql_params_free(out_params);
+    } else {
+      out_params->count = orig_param_count;
+    }
+  }
   return rc;
 }
 
@@ -1218,9 +1240,7 @@ cleanup_exec:
   qsql_params_free(&params);
   if (stmt) {
     c_orm_error_t fin_rc = c_orm_finalize_cached(db, stmt);
-    if (fin_rc != C_ORM_OK) {
-      return err != C_ORM_OK ? err : fin_rc;
-    }
+    err = (err != C_ORM_OK) ? err : fin_rc;
   }
   return err;
 }
@@ -1304,9 +1324,7 @@ cleanup_one:
   qsql_params_free(&params);
   if (stmt) {
     c_orm_error_t fin_rc = c_orm_finalize_cached(db, stmt);
-    if (fin_rc != C_ORM_OK) {
-      return err != C_ORM_OK ? err : fin_rc;
-    }
+    err = (err != C_ORM_OK) ? err : fin_rc;
   }
   return err;
 }
@@ -1380,9 +1398,7 @@ cleanup_all:
   qsql_params_free(&params);
   if (stmt) {
     c_orm_error_t fin_rc = c_orm_finalize_cached(db, stmt);
-    if (fin_rc != C_ORM_OK) {
-      return err != C_ORM_OK ? err : fin_rc;
-    }
+    err = (err != C_ORM_OK) ? err : fin_rc;
   }
   return err;
 }

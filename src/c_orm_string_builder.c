@@ -44,6 +44,7 @@ c_orm_string_builder_init(c_orm_string_builder_t **out_builder) {
     rc = C_ORM_ERROR_UNKNOWN;
     return rc;
   }
+  *out_builder = NULL;
 
   sb = NULL;
   rc = c_orm_system_malloc(sizeof(c_orm_string_builder_t), (void **)&sb);

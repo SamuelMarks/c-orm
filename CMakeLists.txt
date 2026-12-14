@@ -1,372 +1,735 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.15...4.0)
 
-if(POLICY CMP0135)
-  cmake_policy(SET CMP0135 NEW)
-endif()
-if(POLICY CMP0077)
-  cmake_policy(SET CMP0077 NEW)
-  set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
-endif()
-if(POLICY CMP0079)
-  cmake_policy(SET CMP0079 NEW)
-endif()
-if(POLICY CMP0091)
-  cmake_policy(SET CMP0091 NEW)
+foreach(_pol CMP0069 CMP0077 CMP0079 CMP0091 CMP0092 CMP0126 CMP0135 CMP0141)
+    if(POLICY ${_pol})
+        cmake_policy(SET ${_pol} NEW)
+    endif()
+endforeach()
+
+# Cross-compilation guards before project()
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Windows" OR CMAKE_SYSTEM_NAME STREQUAL "DOS")
+        set(CMAKE_OSX_ARCHITECTURES "")
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+    endif()
+    list(APPEND CMAKE_IGNORE_PATH "/Volumes/OEMDRV")
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
-  if(NOT DEFINED VCPKG_TARGET_TRIPLET)
-    if(BUILD_SHARED_LIBS)
-      set(VCPKG_TARGET_TRIPLET "x64-windows" CACHE STRING "")
-    else()
-      set(VCPKG_TARGET_TRIPLET "x64-windows-static" CACHE STRING "")
+    if(NOT DEFINED VCPKG_TARGET_TRIPLET)
+        if(BUILD_SHARED_LIBS)
+            set(VCPKG_TARGET_TRIPLET "x64-windows" CACHE STRING "")
+        else()
+            set(VCPKG_TARGET_TRIPLET "x64-windows-static" CACHE STRING "")
+        endif()
     endif()
-  endif()
+endif()
+
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Windows" AND NOT CMAKE_SYSTEM_NAME STREQUAL "DOS")
+    if(NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET OR "${CMAKE_OSX_DEPLOYMENT_TARGET}" STREQUAL "")
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "10.10" CACHE STRING "Minimum OS X deployment version")
+    endif()
 endif()
 
 project(c-orm VERSION 0.1.0 LANGUAGES C)
 
-if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" OR APPLE)
-  if(APPLE)
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.10" CACHE STRING "Minimum OS X deployment version" FORCE)
-  endif()
-  list(APPEND CMAKE_IGNORE_PATH "/Volumes/OEMDRV")
+if(DEFINED PROJECT_IS_TOP_LEVEL)
+    set(C_ORM_IS_TOP_LEVEL "${PROJECT_IS_TOP_LEVEL}")
+elseif(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    set(C_ORM_IS_TOP_LEVEL TRUE)
+else()
+    set(C_ORM_IS_TOP_LEVEL FALSE)
 endif()
-string(TOUPPER "${PROJECT_NAME}" PROJECT_NAME_UPPER)
-string(REPLACE "-" "_" PROJECT_NAME_SAFE "${PROJECT_NAME_UPPER}")
 
-if(DEFINED CDD_CHARSET AND NOT CDD_CHARSET STREQUAL "")
-    set(_c_orm_default_charset "${CDD_CHARSET}")
+set(_C_ORM_IS_DOS FALSE)
+if(CMAKE_SYSTEM_NAME STREQUAL "DOS")
+    set(_C_ORM_IS_DOS TRUE)
+    if(NOT DEFINED CMAKE_INSTALL_LIBDIR)
+        set(CMAKE_INSTALL_LIBDIR "lib" CACHE PATH "Object code libraries")
+    endif()
+endif()
+
+if(MSVC AND CMAKE_HOST_UNIX)
+    set(CMAKE_INCLUDE_SYSTEM_FLAG_C "-I")
+endif()
+
+include(GNUInstallDirs)
+
+# ==============================================================================
+# 1. Strip CLI Coverage Flags From Directory Scope (Prevent Subproject Leakage)
+# ==============================================================================
+set(_C_ORM_CLI_HAD_COVERAGE FALSE)
+if(C_ORM_IS_TOP_LEVEL
+   AND "${CMAKE_C_FLAGS};${CMAKE_C_FLAGS_DEBUG};${CMAKE_EXE_LINKER_FLAGS};${CMAKE_SHARED_LINKER_FLAGS}"
+       MATCHES "(--coverage|-fprofile-arcs|-ftest-coverage)")
+    set(_C_ORM_CLI_HAD_COVERAGE TRUE)
+endif()
+
+foreach(_cov_var
+    CMAKE_C_FLAGS CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELEASE
+    CMAKE_C_FLAGS_RELWITHDEBINFO CMAKE_C_FLAGS_MINSIZEREL
+    CMAKE_EXE_LINKER_FLAGS CMAKE_EXE_LINKER_FLAGS_DEBUG
+    CMAKE_SHARED_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS_DEBUG)
+    if(DEFINED ${_cov_var})
+        string(REGEX REPLACE "(--coverage|-fprofile-arcs|-ftest-coverage)" "" ${_cov_var} "${${_cov_var}}")
+    endif()
+endforeach()
+
+# Acknowledge optional c-ci matrix variables without unused-CLI warnings
+foreach(_ci_var CDD_CHARSET CDD_CRT_LINKAGE CDD_DEPS CDD_LTO CDD_MSVC_RTC CDD_THREADING)
+    if(DEFINED ${_ci_var})
+        set(_c_orm_ignore "${${_ci_var}}")
+    endif()
+endforeach()
+unset(_c_orm_ignore)
+
+# ==============================================================================
+# 2. Project Options
+# ==============================================================================
+if(_C_ORM_IS_DOS)
+    set(_c_orm_default_charset "ANSI")
+    set(_c_orm_default_threading OFF)
 else()
     set(_c_orm_default_charset "UNICODE")
+    set(_c_orm_default_threading ON)
 endif()
-if(DEFINED CDD_THREADING)
+
+if(DEFINED CDD_CHARSET AND NOT "${CDD_CHARSET}" STREQUAL "")
+    set(_c_orm_default_charset "${CDD_CHARSET}")
+endif()
+if(DEFINED CDD_THREADING AND NOT _C_ORM_IS_DOS)
     if(CDD_THREADING STREQUAL "OFF" OR CDD_THREADING STREQUAL "Single-threaded" OR NOT CDD_THREADING)
         set(_c_orm_default_threading OFF)
     else()
         set(_c_orm_default_threading ON)
     endif()
-else()
-    set(_c_orm_default_threading ON)
 endif()
-if(DEFINED CDD_MSVC_RTC AND NOT CDD_MSVC_RTC STREQUAL "" AND NOT CDD_MSVC_RTC STREQUAL "OFF")
+
+set(_c_orm_default_rtc "OFF")
+if(DEFINED CDD_MSVC_RTC AND NOT "${CDD_MSVC_RTC}" STREQUAL "" AND NOT "${CDD_MSVC_RTC}" STREQUAL "OFF")
     string(REGEX REPLACE "^/?RTC" "" _c_orm_default_rtc "${CDD_MSVC_RTC}")
-else()
-    set(_c_orm_default_rtc "OFF")
 endif()
-if(DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION AND CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+
+set(_c_orm_default_lto OFF)
+if((DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION AND CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+   OR (DEFINED CDD_LTO AND CDD_LTO))
     set(_c_orm_default_lto ON)
-else()
-    set(_c_orm_default_lto OFF)
 endif()
 
-set(${PROJECT_NAME_SAFE}_CRT_LINKAGE "" CACHE STRING "CRT Linkage (static/dynamic)")
-set_property(CACHE ${PROJECT_NAME_SAFE}_CRT_LINKAGE PROPERTY STRINGS "" "static" "dynamic")
-set(${PROJECT_NAME_SAFE}_CHARSET "${_c_orm_default_charset}" CACHE STRING "Character set (UNICODE/ANSI)")
-set_property(CACHE ${PROJECT_NAME_SAFE}_CHARSET PROPERTY STRINGS "UNICODE" "ANSI")
-option(${PROJECT_NAME_SAFE}_THREADING "Enable multi-threading" ${_c_orm_default_threading})
-set(${PROJECT_NAME_SAFE}_MSVC_RTC "${_c_orm_default_rtc}" CACHE STRING "MSVC Runtime Checks (OFF, 1, s, u)")
-set_property(CACHE ${PROJECT_NAME_SAFE}_MSVC_RTC PROPERTY STRINGS "OFF" "1" "s" "u")
-option(${PROJECT_NAME_SAFE}_LTO "Enable Link-Time Optimization (IPO)" ${_c_orm_default_lto})
+set(C_ORM_CRT_LINKAGE "" CACHE STRING "CRT Linkage (static/dynamic)")
+set_property(CACHE C_ORM_CRT_LINKAGE PROPERTY STRINGS "" "static" "dynamic" "Static" "Shared")
+set(C_ORM_CHARSET "${_c_orm_default_charset}" CACHE STRING "Character set (UNICODE/ANSI)")
+set_property(CACHE C_ORM_CHARSET PROPERTY STRINGS "UNICODE" "ANSI")
+option(C_ORM_THREADING "Enable multi-threading" ${_c_orm_default_threading})
+set(C_ORM_MSVC_RTC "${_c_orm_default_rtc}" CACHE STRING "MSVC Runtime Checks (OFF, 1, s, u)")
+set_property(CACHE C_ORM_MSVC_RTC PROPERTY STRINGS "OFF" "1" "s" "u")
+option(C_ORM_LTO "Enable Link-Time Optimization (IPO)" ${_c_orm_default_lto})
+option(C_ORM_COVERAGE "Enable code coverage instrumentation" OFF)
 
-if(${PROJECT_NAME_SAFE}_LTO AND NOT (MSVC AND NOT ${PROJECT_NAME_SAFE}_MSVC_RTC STREQUAL "OFF"))
-    include(CheckIPOSupported OPTIONAL RESULT_VARIABLE _has_check_ipo)
-    if(_has_check_ipo)
-        check_ipo_supported(RESULT _c_orm_ipo_ok)
-        if(_c_orm_ipo_ok)
-            set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
-        else()
-            set(CMAKE_INTERPROCEDURAL_OPTIMIZATION FALSE)
+set(_c_orm_default_testing "${C_ORM_IS_TOP_LEVEL}")
+if(DEFINED C_ORM_BUILD_TESTING)
+    set(_c_orm_default_testing "${C_ORM_BUILD_TESTING}")
+elseif(DEFINED C_ORM_TESTING)
+    set(_c_orm_default_testing "${C_ORM_TESTING}")
+endif()
+set(_c_orm_default_nondos_top FALSE)
+if(C_ORM_IS_TOP_LEVEL AND NOT _C_ORM_IS_DOS)
+    set(_c_orm_default_nondos_top TRUE)
+endif()
+
+option(C_ORM_TESTING "Build tests" ${_c_orm_default_testing})
+option(C_ORM_BUILD_TESTING "Build tests" ${C_ORM_TESTING})
+option(C_ORM_BUILD_TESTS "Build tests" ${C_ORM_BUILD_TESTING})
+option(C_ORM_ENABLE_TEST_ALLOCATOR "Enable fault-injection test allocator hooks" ${C_ORM_BUILD_TESTS})
+option(C_ORM_BUILD_BENCHMARKS "Build benchmarks" OFF)
+option(C_ORM_BUILD_EXAMPLES "Build examples" ${_c_orm_default_nondos_top})
+option(C_ORM_BUILD_CLI "Build c-orm-cli executable" ${_c_orm_default_nondos_top})
+option(C_ORM_INSTALL "Generate install and packaging rules" ${C_ORM_IS_TOP_LEVEL})
+
+if(_C_ORM_IS_DOS)
+    set(_c_orm_default_sqlite "OFF")
+    set(_c_orm_default_odbc OFF)
+else()
+    set(_c_orm_default_sqlite "LINKED")
+    set(_c_orm_default_odbc ON)
+endif()
+
+set(C_ORM_SQLITE "${_c_orm_default_sqlite}" CACHE STRING "Enable SQLite driver (LINKED, DYNAMIC, OFF)")
+set(C_ORM_POSTGRESQL "OFF" CACHE STRING "Enable PostgreSQL driver (LINKED, DYNAMIC, OFF)")
+set(C_ORM_MYSQL "OFF" CACHE STRING "Enable MySQL driver (LINKED, DYNAMIC, OFF)")
+foreach(_db_opt C_ORM_SQLITE C_ORM_POSTGRESQL C_ORM_MYSQL)
+    set_property(CACHE ${_db_opt} PROPERTY STRINGS "LINKED" "DYNAMIC" "OFF")
+endforeach()
+option(C_ORM_ENABLE_ODBC "Enable Generic ODBC driver support" ${_c_orm_default_odbc})
+option(C_ORM_ENABLE_DB2 "Enable IBM Db2 CLI/ODBC driver support" ${_c_orm_default_odbc})
+option(C_ORM_ENABLE_COPYBOOK "Enable COBOL Copybook parser and codegen" ON)
+option(C_ORM_LINK_ODBC "Directly link against system/vcpkg ODBC library instead of runtime dlopen/LoadLibrary" OFF)
+option(C_ORM_LINK_DB2 "Directly link against IBM Db2 CLI library (libdb2) when IBM_DB_HOME is present" OFF)
+
+if(EMSCRIPTEN)
+    set(C_ORM_POSTGRESQL "OFF" CACHE STRING "Enable PostgreSQL driver (LINKED, DYNAMIC, OFF)" FORCE)
+    set(C_ORM_MYSQL "OFF" CACHE STRING "Enable MySQL driver (LINKED, DYNAMIC, OFF)" FORCE)
+    set(C_ORM_SQLITE "LINKED" CACHE STRING "Enable SQLite driver (LINKED, DYNAMIC, OFF)" FORCE)
+    set(HTTP_ONLY ON CACHE BOOL "Only build HTTP client/server (no OpenSSL)" FORCE)
+endif()
+
+if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    find_program(LLVM_NM_PATH NAMES llvm-nm PATHS /opt/homebrew/opt/llvm/bin /opt/homebrew/bin /usr/local/bin NO_DEFAULT_PATH)
+    if(LLVM_NM_PATH)
+        set(CMAKE_NM "${LLVM_NM_PATH}" CACHE FILEPATH "Path to llvm-nm" FORCE)
+    endif()
+endif()
+
+# ==============================================================================
+# 3. Toolchain Detection & Target-Scoped Compiler/Linker Configuration
+# ==============================================================================
+set(_C_ORM_IS_MSVC_FRONTEND FALSE)
+set(_C_ORM_IS_GNU_FRONTEND FALSE)
+set(_C_ORM_IS_WATCOM FALSE)
+set(_C_ORM_IS_WATCOM_16 FALSE)
+
+if(CMAKE_C_COMPILER_ID MATCHES "Watcom")
+    set(_C_ORM_IS_WATCOM TRUE)
+    get_filename_component(_c_orm_ow_cc "${CMAKE_C_COMPILER}" NAME)
+    if(_c_orm_ow_cc MATCHES "^wcl(\\.exe)?$"
+       OR CMAKE_SYSTEM_PROCESSOR STREQUAL "I86"
+       OR (DEFINED CMAKE_SIZEOF_VOID_P AND CMAKE_SIZEOF_VOID_P EQUAL 2))
+        set(_C_ORM_IS_WATCOM_16 TRUE)
+    endif()
+    unset(_c_orm_ow_cc)
+elseif(MSVC AND NOT CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+    set(_C_ORM_IS_MSVC_FRONTEND TRUE)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang|ARMClang|LCC"
+       OR CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+    set(_C_ORM_IS_GNU_FRONTEND TRUE)
+endif()
+
+# Ensure uniform Large Memory Model (-ml) across all 16-bit DOS subprojects
+if(C_ORM_IS_TOP_LEVEL AND _C_ORM_IS_WATCOM_16)
+    string(REGEX REPLACE "(^| )-m[smch]( |$)" "\\1-ml\\2" CMAKE_C_FLAGS "${CMAKE_C_FLAGS}")
+    if(NOT CMAKE_C_FLAGS MATCHES "(^| )-m[lh]( |$)")
+        string(APPEND CMAKE_C_FLAGS " -ml")
+    endif()
+    string(REGEX REPLACE "(^| )-zc( |$)" " " CMAKE_C_FLAGS "${CMAKE_C_FLAGS}")
+    string(REPLACE "-d2" "-d0" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
+    string(REPLACE "-od" "-os" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
+    string(REPLACE "debug all" "" CMAKE_EXE_LINKER_FLAGS_DEBUG "${CMAKE_EXE_LINKER_FLAGS_DEBUG}")
+endif()
+
+set(_C_ORM_RTC_FLAG "")
+if(_C_ORM_IS_MSVC_FRONTEND AND NOT "${C_ORM_MSVC_RTC}" STREQUAL "OFF" AND NOT "${C_ORM_MSVC_RTC}" STREQUAL "")
+    string(REGEX REPLACE "^/?RTC" "" _c_orm_rtc_clean "${C_ORM_MSVC_RTC}")
+    set(_C_ORM_RTC_FLAG "/RTC${_c_orm_rtc_clean}")
+    if(C_ORM_IS_TOP_LEVEL)
+        foreach(_flag_var
+            CMAKE_C_FLAGS CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELEASE
+            CMAKE_C_FLAGS_MINSIZEREL CMAKE_C_FLAGS_RELWITHDEBINFO)
+            if(DEFINED ${_flag_var})
+                string(REGEX REPLACE "([/-]RTC[1csu]+|[/-]O(1|2|x|b1|b2)|[/-]GL)" "" ${_flag_var} "${${_flag_var}}")
+            endif()
+        endforeach()
+    endif()
+endif()
+
+set(_C_ORM_MSVC_RUNTIME_LIBRARY "")
+set(_C_ORM_MSVC_DEBUG_FORMAT "")
+set(_C_ORM_DEP_CRT_LINKAGE "Shared")
+if(MSVC)
+    string(TOUPPER "${C_ORM_CRT_LINKAGE}" _c_orm_crt_upper)
+    if(_c_orm_crt_upper STREQUAL "" AND DEFINED CDD_CRT_LINKAGE AND NOT "${CDD_CRT_LINKAGE}" STREQUAL "")
+        string(TOUPPER "${CDD_CRT_LINKAGE}" _c_orm_crt_upper)
+    endif()
+
+    if(_c_orm_crt_upper STREQUAL "STATIC" OR _c_orm_crt_upper STREQUAL "MT")
+        set(_C_ORM_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        set(_C_ORM_DEP_CRT_LINKAGE "Static")
+    elseif(_c_orm_crt_upper STREQUAL "DYNAMIC" OR _c_orm_crt_upper STREQUAL "SHARED" OR _c_orm_crt_upper STREQUAL "MD")
+        set(_C_ORM_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        set(_C_ORM_DEP_CRT_LINKAGE "Shared")
+    elseif(DEFINED CMAKE_MSVC_RUNTIME_LIBRARY AND NOT "${CMAKE_MSVC_RUNTIME_LIBRARY}" STREQUAL "")
+        set(_C_ORM_MSVC_RUNTIME_LIBRARY "${CMAKE_MSVC_RUNTIME_LIBRARY}")
+        if(NOT CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "DLL")
+            set(_C_ORM_DEP_CRT_LINKAGE "Static")
         endif()
     else()
-        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
+        set(_C_ORM_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
     endif()
-else()
-    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION FALSE)
+
+    if(DEFINED CMAKE_MSVC_DEBUG_INFORMATION_FORMAT AND NOT "${CMAKE_MSVC_DEBUG_INFORMATION_FORMAT}" STREQUAL "")
+        set(_C_ORM_MSVC_DEBUG_FORMAT "${CMAKE_MSVC_DEBUG_INFORMATION_FORMAT}")
+    elseif(C_ORM_IS_TOP_LEVEL AND NOT MSVC_VERSION LESS 1600 AND NOT CMAKE_GENERATOR MATCHES "Visual Studio 8 2005")
+        set(_C_ORM_MSVC_DEBUG_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
+    endif()
+
+    if(MSVC_VERSION LESS 1600 AND C_ORM_IS_TOP_LEVEL)
+        file(GLOB _msvc80_dbg_crt "$ENV{VCINSTALLDIR}/redist/Debug_NonRedist/x86/Microsoft.VC80.DebugCRT/*")
+        if(_msvc80_dbg_crt)
+            file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+            file(COPY ${_msvc80_dbg_crt} DESTINATION "${PROJECT_BINARY_DIR}/bin")
+        endif()
+    endif()
 endif()
 
-# Pass configurations down to dependencies
-set(CDD_CHARSET ${${PROJECT_NAME_SAFE}_CHARSET} CACHE STRING "Character set for cdd" FORCE)
-if(${PROJECT_NAME_SAFE}_THREADING)
-    set(CDD_THREADING "Multi-threaded" CACHE STRING "Threading for cdd" FORCE)
-else()
-    set(CDD_THREADING "Single-threaded" CACHE STRING "Threading for cdd" FORCE)
-endif()
-if(${PROJECT_NAME_SAFE}_MSVC_RTC STREQUAL "OFF")
-    set(CDD_MSVC_RTC "" CACHE STRING "MSVC RTC for cdd" FORCE)
-else()
-    set(CDD_MSVC_RTC "RTC${${PROJECT_NAME_SAFE}_MSVC_RTC}" CACHE STRING "MSVC RTC for cdd" FORCE)
+# Per-target IPO/LTO detection (including Linux Clang lld support)
+set(_C_ORM_IPO_SUPPORTED FALSE)
+set(_C_ORM_USE_LLD FALSE)
+if(C_ORM_LTO
+   AND "${_C_ORM_RTC_FLAG}" STREQUAL ""
+   AND NOT _C_ORM_IS_WATCOM
+   AND NOT _C_ORM_IS_DOS
+   AND NOT (APPLE AND CMAKE_C_COMPILER_ID STREQUAL "GNU"))
+    if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND NOT APPLE AND NOT MSVC AND NOT WIN32)
+        find_program(_c_orm_lld_prog NAMES ld.lld lld)
+        if(_c_orm_lld_prog)
+            set(_C_ORM_USE_LLD TRUE)
+        endif()
+    endif()
+    include(CheckIPOSupported)
+    if(_C_ORM_USE_LLD)
+        set(_saved_exe_lf "${CMAKE_EXE_LINKER_FLAGS}")
+        set(_saved_sh_lf "${CMAKE_SHARED_LINKER_FLAGS}")
+        string(APPEND CMAKE_EXE_LINKER_FLAGS " -fuse-ld=lld")
+        string(APPEND CMAKE_SHARED_LINKER_FLAGS " -fuse-ld=lld")
+    endif()
+    check_ipo_supported(RESULT _C_ORM_IPO_SUPPORTED OUTPUT _C_ORM_IPO_ERROR LANGUAGES C)
+    if(_C_ORM_USE_LLD)
+        set(CMAKE_EXE_LINKER_FLAGS "${_saved_exe_lf}")
+        set(CMAKE_SHARED_LINKER_FLAGS "${_saved_sh_lf}")
+        unset(_saved_exe_lf)
+        unset(_saved_sh_lf)
+    endif()
+    if(NOT _C_ORM_IPO_SUPPORTED)
+        message(WARNING "IPO/LTO requested for c-orm, but not supported: ${_C_ORM_IPO_ERROR}")
+    endif()
 endif()
 
-if(NOT ${PROJECT_NAME_SAFE}_THREADING)
-    add_compile_definitions(C_ORM_NO_THREADS)
+if(C_ORM_THREADING AND NOT WIN32 AND NOT EMSCRIPTEN AND NOT _C_ORM_IS_DOS AND NOT CMAKE_SYSTEM_NAME STREQUAL "WASI")
+    set(THREADS_PREFER_PTHREAD_FLAG ON)
+    find_package(Threads REQUIRED)
 endif()
 
-if(MSVC)
-    if(${PROJECT_NAME_SAFE}_CRT_LINKAGE STREQUAL "static" OR
-       (${PROJECT_NAME_SAFE}_CRT_LINKAGE STREQUAL "" AND CMAKE_MSVC_RUNTIME_LIBRARY AND NOT CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "DLL"))
-        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-        set(C_CDD_STATIC_CRT ON CACHE BOOL "" FORCE)
-        set(C_CDD_CRT_LINKAGE "Static" CACHE STRING "" FORCE)
-        set(CFS_CRT_LINKAGE "static" CACHE STRING "" FORCE)
-        set(C_STR_SPAN_CRT_LINKAGE "static" CACHE STRING "" FORCE)
-        foreach(flag_var
-            CMAKE_C_FLAGS CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELEASE
-            CMAKE_C_FLAGS_MINSIZEREL CMAKE_C_FLAGS_RELWITHDEBINFO
-            CMAKE_CXX_FLAGS CMAKE_CXX_FLAGS_DEBUG CMAKE_CXX_FLAGS_RELEASE
-            CMAKE_CXX_FLAGS_MINSIZEREL CMAKE_CXX_FLAGS_RELWITHDEBINFO)
-            if(${flag_var} MATCHES "/MD")
-                string(REGEX REPLACE "/MD" "/MT" ${flag_var} "${${flag_var}}")
-            endif()
-        endforeach()
+# Internal build-only INTERFACE target for compiler warnings and platform flags
+add_library(c_orm_build_flags INTERFACE)
+
+if(_C_ORM_IS_MSVC_FRONTEND)
+    target_compile_options(c_orm_build_flags INTERFACE
+        /W4
+        $<$<BOOL:${C_ORM_IS_TOP_LEVEL}>:/WX>
+        $<$<VERSION_GREATER_EQUAL:$<C_COMPILER_VERSION>,17.0>:/sdl>
+        $<$<VERSION_GREATER_EQUAL:$<C_COMPILER_VERSION>,19.10>:/permissive->
+    )
+    target_link_options(c_orm_build_flags INTERFACE "/MANIFEST:NO")
+    if(NOT "${_C_ORM_RTC_FLAG}" STREQUAL "")
+        target_compile_options(c_orm_build_flags INTERFACE "/Od" "${_C_ORM_RTC_FLAG}")
+    endif()
+elseif(_C_ORM_IS_WATCOM)
+    if(_C_ORM_IS_WATCOM_16)
+        target_compile_options(c_orm_build_flags INTERFACE -ml -os -d0 -zm -zt=32)
     else()
-        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-        set(C_CDD_STATIC_CRT OFF CACHE BOOL "" FORCE)
-        set(C_CDD_CRT_LINKAGE "Shared" CACHE STRING "" FORCE)
-        set(CFS_CRT_LINKAGE "dynamic" CACHE STRING "" FORCE)
-        set(C_STR_SPAN_CRT_LINKAGE "dynamic" CACHE STRING "" FORCE)
-        foreach(flag_var
-            CMAKE_C_FLAGS CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELEASE
-            CMAKE_C_FLAGS_MINSIZEREL CMAKE_C_FLAGS_RELWITHDEBINFO
-            CMAKE_CXX_FLAGS CMAKE_CXX_FLAGS_DEBUG CMAKE_CXX_FLAGS_RELEASE
-            CMAKE_CXX_FLAGS_MINSIZEREL CMAKE_CXX_FLAGS_RELWITHDEBINFO)
-            if(${flag_var} MATCHES "/MT")
-                string(REGEX REPLACE "/MT" "/MD" ${flag_var} "${${flag_var}}")
-            endif()
-        endforeach()
+        target_compile_options(c_orm_build_flags INTERFACE -zm -zc)
     endif()
+    target_compile_options(c_orm_build_flags INTERFACE -w4 $<$<BOOL:${C_ORM_IS_TOP_LEVEL}>:-we>)
+    target_compile_definitions(c_orm_build_flags INTERFACE __inline__=__inline)
+elseif(_C_ORM_IS_GNU_FRONTEND)
+    if(NOT "c_std_90" IN_LIST CMAKE_C_COMPILE_FEATURES)
+        target_compile_options(c_orm_build_flags INTERFACE "$<$<COMPILE_LANGUAGE:C>:-ansi>")
+    endif()
+    target_compile_options(c_orm_build_flags INTERFACE
+        -Wall
+        -Wextra
+        -pedantic
+        -Wdeclaration-after-statement
+        -Wmissing-prototypes
+        -Wstrict-prototypes
+        -Wold-style-definition
+        -Wwrite-strings
+        $<$<BOOL:${C_ORM_IS_TOP_LEVEL}>:-Werror>
+    )
 endif()
 
-list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake/modules")
-
-set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP ON CACHE INTERNAL "Skip system runtime libs")
-if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Windows")
-  find_program(LLVM_NM_PATH NAMES llvm-nm PATHS /opt/homebrew/opt/llvm/bin /opt/homebrew/bin /usr/local/bin NO_DEFAULT_PATH)
-  if(LLVM_NM_PATH)
-    set(CMAKE_NM "${LLVM_NM_PATH}" CACHE FILEPATH "Path to llvm-nm" FORCE)
-  endif()
-endif()
-set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
-add_compile_definitions(C_ORM_TEST_ALLOCATOR)
-add_compile_definitions(GREATEST_USE_TIME=0)
-
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
-set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
-
-if(MSVC AND MSVC_VERSION LESS 1600)
-    file(GLOB MSVC_DEBUG_CRT "$ENV{VCINSTALLDIR}/redist/Debug_NonRedist/x86/Microsoft.VC80.DebugCRT/*")
-    if(MSVC_DEBUG_CRT)
-        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-        file(COPY ${MSVC_DEBUG_CRT} DESTINATION "${CMAKE_BINARY_DIR}/bin")
+if(WIN32 OR MSVC)
+    string(TOUPPER "${C_ORM_CHARSET}" _C_ORM_CHARSET_UPPER)
+    if(_C_ORM_CHARSET_UPPER STREQUAL "UNICODE")
+        target_compile_definitions(c_orm_build_flags INTERFACE UNICODE _UNICODE)
+    elseif(_C_ORM_CHARSET_UPPER STREQUAL "ANSI" OR _C_ORM_CHARSET_UPPER STREQUAL "MBCS")
+        target_compile_definitions(c_orm_build_flags INTERFACE _MBCS)
     endif()
-endif()
-
-
-# Strict warnings
-if(MSVC)
-    string(REGEX REPLACE "/W[0-4]" "" CMAKE_C_FLAGS "${CMAKE_C_FLAGS}")
-    string(REGEX REPLACE "/W[0-4]" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
-    set(C_ORM_STRICT_OPTIONS /W4 /WX)
-    if(NOT MSVC_VERSION LESS 1700)
-        list(APPEND C_ORM_STRICT_OPTIONS /sdl)
-    endif()
-    add_link_options("/MANIFEST:NO")
-
-    if(${PROJECT_NAME_SAFE}_CHARSET STREQUAL "UNICODE")
-        add_compile_definitions(UNICODE _UNICODE)
-    elseif(${PROJECT_NAME_SAFE}_CHARSET STREQUAL "ANSI")
-        remove_definitions(-DUNICODE -D_UNICODE)
-        add_compile_definitions(_MBCS)
-    endif()
-
-    if(NOT ${PROJECT_NAME_SAFE}_MSVC_RTC STREQUAL "OFF")
-        foreach(flag_var
-            CMAKE_C_FLAGS CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELEASE
-            CMAKE_C_FLAGS_MINSIZEREL CMAKE_C_FLAGS_RELWITHDEBINFO
-            CMAKE_CXX_FLAGS CMAKE_CXX_FLAGS_DEBUG CMAKE_CXX_FLAGS_RELEASE
-            CMAKE_CXX_FLAGS_MINSIZEREL CMAKE_CXX_FLAGS_RELWITHDEBINFO)
-            string(REGEX REPLACE "/RTC(1|c|s|u)+" "" ${flag_var} "${${flag_var}}")
-            string(REGEX REPLACE "/O(1|2|x|b1|b2)" "/Od" ${flag_var} "${${flag_var}}")
-            string(REGEX REPLACE "/GL" "" ${flag_var} "${${flag_var}}")
-        endforeach()
-        list(APPEND C_ORM_STRICT_OPTIONS "/RTC${${PROJECT_NAME_SAFE}_MSVC_RTC}")
-    endif()
-elseif(CMAKE_C_COMPILER_ID MATCHES "Watcom")
-    set(C_ORM_STRICT_OPTIONS -w4 -we)
-    set(C_ORM_WRITE_STRINGS_OPTION)
-else()
-    set(C_ORM_STRICT_OPTIONS -Wall -Wextra -pedantic -Werror -std=c90 -Wdeclaration-after-statement -Wmissing-prototypes -Wstrict-prototypes -Wold-style-definition)
-    set(C_ORM_WRITE_STRINGS_OPTION -Wwrite-strings)
 endif()
 
 if(EMSCRIPTEN)
-    list(APPEND C_ORM_STRICT_OPTIONS -pthread)
-    add_link_options(-pthread "SHELL:-s STACK_SIZE=5MB" "SHELL:-s EMULATE_FUNCTION_POINTER_CASTS=1" -lidbfs.js)
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -pthread")
-    set(HTTP_ONLY ON CACHE BOOL "Only build HTTP client/server (no OpenSSL)" FORCE)
-    add_compile_definitions(CDD_NO_UCONTEXT=1)
+    target_compile_options(c_orm_build_flags INTERFACE -pthread)
+    target_compile_definitions(c_orm_build_flags INTERFACE CDD_NO_UCONTEXT=1)
+    target_link_options(c_orm_build_flags INTERFACE
+        -pthread
+        "SHELL:-s STACK_SIZE=5MB"
+        "SHELL:-s EMULATE_FUNCTION_POINTER_CASTS=1"
+        -lidbfs.js
+    )
 endif()
 
-if(IS_SYMLINK "${CMAKE_BINARY_DIR}/_deps")
-    get_filename_component(_c_orm_real_deps "${CMAKE_BINARY_DIR}/_deps" REALPATH)
-    set(FETCHCONTENT_BASE_DIR "${_c_orm_real_deps}" CACHE PATH "FetchContent base dir" FORCE)
-endif()
-include(FetchContent)
-set(FETCHCONTENT_UPDATES_DISCONNECTED ON CACHE BOOL "Don't update dependencies on reconfigure")
-option(C_ORM_FORCE_FETCH_MASTER "Clear cached FETCHCONTENT_SOURCE_DIR_* overrides" OFF)
-if(C_ORM_FORCE_FETCH_MASTER)
-    unset(FETCHCONTENT_SOURCE_DIR_CFS CACHE)
-    unset(FETCHCONTENT_SOURCE_DIR_C_FS CACHE)
-    unset(FETCHCONTENT_SOURCE_DIR_CDD_C CACHE)
-    unset(FETCHCONTENT_SOURCE_DIR_CDD-C CACHE)
-    unset(FETCHCONTENT_SOURCE_DIR_C89STRINGUTILS CACHE)
-    unset(FETCHCONTENT_SOURCE_DIR_PARSON CACHE)
-    unset(FETCHCONTENT_SOURCE_DIR_C_STR_SPAN CACHE)
-    unset(FETCHCONTENT_SOURCE_DIR_C-STR-SPAN CACHE)
-endif()
-set(OLD_BUILD_TESTING_VAL "${BUILD_TESTING}")
-set(_c_orm_cov_flag_vars
-    CMAKE_C_FLAGS CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELEASE
-    CMAKE_C_FLAGS_RELWITHDEBINFO CMAKE_C_FLAGS_MINSIZEREL
-    CMAKE_EXE_LINKER_FLAGS CMAKE_EXE_LINKER_FLAGS_DEBUG
-    CMAKE_SHARED_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS_DEBUG)
-foreach(_cov_var ${_c_orm_cov_flag_vars})
-    set(_c_orm_saved_${_cov_var} "${${_cov_var}}")
-    if(DEFINED ${_cov_var})
-        string(REPLACE "--coverage" "" ${_cov_var} "${${_cov_var}}")
-        string(REPLACE "-fprofile-arcs" "" ${_cov_var} "${${_cov_var}}")
-        string(REPLACE "-ftest-coverage" "" ${_cov_var} "${${_cov_var}}")
-    endif()
-endforeach()
-
-set(BUILD_TESTING OFF)
-set(C_CDD_BUILD_TESTS OFF)
-set(C_FS_BUILD_TESTS OFF)
-set(C_FS_BUILD_TESTING OFF)
-set(CDD_BUILD_TESTS OFF)
-
-if(TARGET c_str_span)
-    # Target already populated natively
-elseif(FALSE)
-    FetchContent_Declare(c_str_span SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../c-str-span")
-    if(NOT TARGET c_str_span)
-    FetchContent_MakeAvailable(c_str_span)
-    endif()
-else()
-    FetchContent_Declare(c_str_span GIT_REPOSITORY https://github.com/SamuelMarks/c-str-span.git GIT_TAG master)
-    if(NOT TARGET c_str_span)
-    FetchContent_MakeAvailable(c_str_span)
+if(C_ORM_IS_TOP_LEVEL AND (C_ORM_COVERAGE OR _C_ORM_CLI_HAD_COVERAGE))
+    add_library(c_orm_coverage_flags INTERFACE)
+    if(_C_ORM_IS_GNU_FRONTEND)
+        target_compile_options(c_orm_coverage_flags INTERFACE --coverage)
+        target_link_options(c_orm_coverage_flags INTERFACE --coverage)
+    elseif(_C_ORM_IS_MSVC_FRONTEND)
+        target_link_options(c_orm_coverage_flags INTERFACE /DEBUG)
     endif()
 endif()
 
-if(TARGET c89stringutils)
-    # Target already populated natively
-elseif(FALSE)
-    FetchContent_Declare(c89stringutils EXCLUDE_FROM_ALL SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../c89stringutils")
-    if(NOT TARGET c89stringutils)
-    FetchContent_MakeAvailable(c89stringutils)
+# ==============================================================================
+# 4. DRY Target Configuration Helpers
+# ==============================================================================
+function(c_orm_apply_runtime_and_output_dirs target_name)
+    if(MSVC)
+        if(NOT "${_C_ORM_MSVC_RUNTIME_LIBRARY}" STREQUAL "")
+            set_property(TARGET "${target_name}" PROPERTY MSVC_RUNTIME_LIBRARY "${_C_ORM_MSVC_RUNTIME_LIBRARY}")
+        endif()
+        if(POLICY CMP0141 AND NOT "${_C_ORM_MSVC_DEBUG_FORMAT}" STREQUAL "")
+            set_property(TARGET "${target_name}" PROPERTY MSVC_DEBUG_INFORMATION_FORMAT "${_C_ORM_MSVC_DEBUG_FORMAT}")
+        endif()
     endif()
-else()
-    FetchContent_Declare(c89stringutils EXCLUDE_FROM_ALL GIT_REPOSITORY https://github.com/offscale/c89stringutils.git GIT_TAG master)
-    if(NOT TARGET c89stringutils)
-    FetchContent_MakeAvailable(c89stringutils)
+    if(C_ORM_IS_TOP_LEVEL)
+        set_target_properties("${target_name}" PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin"
+            LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib"
+            ARCHIVE_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib"
+        )
     endif()
-endif()
-if(APPLE AND TARGET c89stringutils)
-    target_compile_definitions(c89stringutils PRIVATE _DARWIN_C_SOURCE)
-    if(CMAKE_C_COMPILER_ID MATCHES "GNU")
-        set_property(TARGET c89stringutils PROPERTY C_EXTENSIONS ON)
-    endif()
-endif()
+endfunction()
 
-set(C_REST_FRAMEWORK_FETCH_C_FS OFF CACHE BOOL "Disable c_fs fetch in c_rest_framework")
-set(C_REST_FRAMEWORK_FETCH_C_ORM OFF CACHE BOOL "Disable c_orm fetch in c_rest_framework")
-set(C_REST_FRAMEWORK_FETCH_CDD_C OFF CACHE BOOL "Disable cdd_c fetch in c_rest_framework")
+function(c_orm_configure_target target_name)
+    if(NOT TARGET "${target_name}")
+        return()
+    endif()
+    get_target_property(_tgt_type "${target_name}" TYPE)
+    if(_tgt_type STREQUAL "INTERFACE_LIBRARY")
+        return()
+    endif()
 
-if(TARGET cfs)
-    # Target already populated natively
-elseif(FALSE)
-    FetchContent_Declare(cfs SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../c-fs")
-    if(NOT TARGET cfs)
-    FetchContent_MakeAvailable(cfs)
+    target_link_libraries("${target_name}" PRIVATE "$<BUILD_INTERFACE:c_orm_build_flags>")
+    if(TARGET c_orm_coverage_flags)
+        target_link_libraries("${target_name}" PRIVATE "$<BUILD_INTERFACE:c_orm_coverage_flags>")
     endif()
-else()
-    FetchContent_Declare(cfs GIT_REPOSITORY https://github.com/SamuelMarks/c-fs.git GIT_TAG master)
-    if(NOT TARGET cfs)
-    FetchContent_MakeAvailable(cfs)
-    endif()
-endif()
 
-# We need greatest for tests. The core build defines `BUILD_TESTING` (or uses it implicitly).
-if (FALSE)
-    message(STATUS "Fetching greatest from local directory: ${CMAKE_CURRENT_LIST_DIR}/../greatest")
-    FetchContent_Declare(greatest SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../greatest")
-    FetchContent_MakeAvailable(greatest)
-else()
-    FetchContent_Declare(greatest GIT_REPOSITORY https://github.com/SamuelMarks/greatest.git GIT_TAG master)
-    FetchContent_MakeAvailable(greatest)
-endif()
+    set_property(TARGET "${target_name}" PROPERTY LINKER_LANGUAGE C)
 
-if(TARGET parson)
-    # Target already populated natively
-else()
-    set(PARSON_BUILD_TESTING OFF CACHE BOOL "" FORCE)
-    FetchContent_Declare(parson EXCLUDE_FROM_ALL GIT_REPOSITORY https://github.com/SamuelMarks/parson.git GIT_TAG master)
-    if(NOT TARGET parson)
-        FetchContent_MakeAvailable(parson)
+    if(NOT _C_ORM_IS_WATCOM
+       AND (NOT DEFINED MSVC_VERSION OR MSVC_VERSION GREATER 1900)
+       AND "c_std_90" IN_LIST CMAKE_C_COMPILE_FEATURES)
+        set_target_properties("${target_name}" PROPERTIES
+            C_STANDARD 90
+            C_STANDARD_REQUIRED ON
+            C_EXTENSIONS OFF
+        )
     endif()
-    if(TARGET parson AND NOT TARGET parson::parson)
-        add_library(parson::parson ALIAS parson)
-    endif()
-    if(TARGET parson)
-        target_include_directories(parson PUBLIC $<BUILD_INTERFACE:${parson_SOURCE_DIR}> $<INSTALL_INTERFACE:include>)
-    endif()
-endif()
 
-if(TARGET c_cdd)
-    # Target already populated natively
-else()
-    include(GNUInstallDirs)
-    foreach(_cdd_export_dep cfs c89stringutils c_str_span c_str_span_compiler_flags)
-        if(TARGET ${_cdd_export_dep})
-            install(TARGETS ${_cdd_export_dep}
-                EXPORT "c_cddTargets"
-                ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-                LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-                RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    if(_tgt_type MATCHES "^(STATIC_LIBRARY|SHARED_LIBRARY|OBJECT_LIBRARY)$")
+        if(NOT WIN32 AND NOT CYGWIN AND NOT MINGW AND NOT _C_ORM_IS_WATCOM AND NOT _C_ORM_IS_DOS)
+            set_property(TARGET "${target_name}" PROPERTY POSITION_INDEPENDENT_CODE ON)
+        endif()
+    endif()
+
+    if(_C_ORM_IPO_SUPPORTED)
+        set_property(TARGET "${target_name}" PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+        if(_C_ORM_USE_LLD AND _tgt_type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$")
+            target_link_options("${target_name}" PRIVATE "-fuse-ld=lld")
+        endif()
+    endif()
+
+    if(_C_ORM_IS_DOS AND _C_ORM_IS_WATCOM AND _tgt_type STREQUAL "EXECUTABLE")
+        if(NOT CMAKE_EXE_LINKER_FLAGS MATCHES "stack=")
+            if(_C_ORM_IS_WATCOM_16)
+                target_link_options("${target_name}" PRIVATE "SHELL:option stack=16384")
+            else()
+                target_link_options("${target_name}" PRIVATE "SHELL:option stack=65536")
+            endif()
+        endif()
+    endif()
+
+    c_orm_apply_runtime_and_output_dirs("${target_name}")
+endfunction()
+
+function(c_orm_configure_dep_target target_name)
+    if(NOT TARGET "${target_name}")
+        return()
+    endif()
+    get_target_property(_is_aliased "${target_name}" ALIASED_TARGET)
+    if(_is_aliased)
+        return()
+    endif()
+    get_target_property(_inc "${target_name}" INTERFACE_INCLUDE_DIRECTORIES)
+    if(_inc)
+        set_target_properties("${target_name}" PROPERTIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_inc}")
+    endif()
+    get_target_property(_is_imported "${target_name}" IMPORTED)
+    get_target_property(_tgt_type "${target_name}" TYPE)
+    if(_is_imported OR _tgt_type STREQUAL "INTERFACE_LIBRARY")
+        return()
+    endif()
+    if(_tgt_type MATCHES "^(STATIC_LIBRARY|SHARED_LIBRARY|OBJECT_LIBRARY)$")
+        if(NOT WIN32 AND NOT CYGWIN AND NOT MINGW AND NOT _C_ORM_IS_WATCOM AND NOT _C_ORM_IS_DOS)
+            set_property(TARGET "${target_name}" PROPERTY POSITION_INDEPENDENT_CODE ON)
+        endif()
+    endif()
+    c_orm_apply_runtime_and_output_dirs("${target_name}")
+endfunction()
+
+function(c_orm_configure_library target_name)
+    if(NOT TARGET "c-orm::${target_name}")
+        add_library("c-orm::${target_name}" ALIAS "${target_name}")
+    endif()
+    c_orm_configure_target("${target_name}")
+    set_target_properties("${target_name}" PROPERTIES
+        WINDOWS_EXPORT_ALL_SYMBOLS ON
+        VERSION "${PROJECT_VERSION}"
+        SOVERSION "${PROJECT_VERSION_MAJOR}"
+    )
+    target_include_directories("${target_name}" PUBLIC
+        "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
+        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
+    )
+    target_compile_definitions("${target_name}" PUBLIC
+        "$<$<STREQUAL:$<TARGET_PROPERTY:${target_name},TYPE>,SHARED_LIBRARY>:C_ORM_SHARED>"
+    )
+endfunction()
+
+function(c_orm_add_executable target_name)
+    cmake_parse_arguments(ARG "GREATEST" "TEST_NAME" "SOURCES;LIBS;INCLUDES;DEFINES;LINK_OPTIONS" ${ARGN})
+    add_executable("${target_name}" ${ARG_SOURCES})
+    c_orm_configure_target("${target_name}")
+    target_link_libraries("${target_name}" PRIVATE c-orm ${ARG_LIBS})
+    if(ARG_GREATEST)
+        target_link_libraries("${target_name}" PRIVATE c_orm_greatest)
+    endif()
+    if(ARG_INCLUDES)
+        target_include_directories("${target_name}" PRIVATE ${ARG_INCLUDES})
+    endif()
+    if(ARG_DEFINES)
+        target_compile_definitions("${target_name}" PRIVATE ${ARG_DEFINES})
+    endif()
+    if(ARG_LINK_OPTIONS)
+        target_link_options("${target_name}" PRIVATE ${ARG_LINK_OPTIONS})
+    endif()
+    if(ARG_TEST_NAME AND C_ORM_BUILD_TESTS)
+        add_test(NAME "${ARG_TEST_NAME}" COMMAND "${target_name}")
+    endif()
+endfunction()
+
+macro(c_orm_fetch_dep target_name dep_name local_dir git_repo)
+    if(NOT TARGET ${target_name})
+        string(TOUPPER "${dep_name}" _c_orm_dep_upper)
+        string(REPLACE "-" "_" _c_orm_dep_upper_us "${_c_orm_dep_upper}")
+        string(REPLACE "_" "-" _c_orm_dep_upper_hy "${_c_orm_dep_upper}")
+        set(_c_orm_fc_alts
+            "FETCHCONTENT_SOURCE_DIR_${_c_orm_dep_upper_us}"
+            "FETCHCONTENT_SOURCE_DIR_${_c_orm_dep_upper_hy}")
+        if("${dep_name}" STREQUAL "cfs")
+            list(APPEND _c_orm_fc_alts "FETCHCONTENT_SOURCE_DIR_C_FS" "FETCHCONTENT_SOURCE_DIR_C-FS")
+        endif()
+        foreach(_c_orm_alt_var IN LISTS _c_orm_fc_alts)
+            if(DEFINED ${_c_orm_alt_var}
+               AND NOT "${${_c_orm_alt_var}}" STREQUAL ""
+               AND (NOT DEFINED "FETCHCONTENT_SOURCE_DIR_${_c_orm_dep_upper}"
+                    OR "${FETCHCONTENT_SOURCE_DIR_${_c_orm_dep_upper}}" STREQUAL ""))
+                set("FETCHCONTENT_SOURCE_DIR_${_c_orm_dep_upper}" "${${_c_orm_alt_var}}")
+            endif()
+        endforeach()
+        unset(_c_orm_fc_alts)
+        unset(_c_orm_alt_var)
+
+        set(_c_orm_local_src "")
+        if(NOT C_ORM_FORCE_FETCH_MASTER
+           AND NOT "${local_dir}" STREQUAL ""
+           AND (NOT DEFINED "FETCHCONTENT_SOURCE_DIR_${_c_orm_dep_upper}"
+                OR "${FETCHCONTENT_SOURCE_DIR_${_c_orm_dep_upper}}" STREQUAL ""))
+            get_filename_component(_c_orm_real_proj_dir "${PROJECT_SOURCE_DIR}" REALPATH)
+            foreach(_c_orm_cand
+                "${PROJECT_SOURCE_DIR}/../${local_dir}"
+                "${_c_orm_real_proj_dir}/../${local_dir}"
+                "${PROJECT_SOURCE_DIR}/../${dep_name}"
+                "${_c_orm_real_proj_dir}/../${dep_name}")
+                if(EXISTS "${_c_orm_cand}/CMakeLists.txt")
+                    get_filename_component(_c_orm_local_src "${_c_orm_cand}" REALPATH)
+                    break()
+                endif()
+            endforeach()
+            unset(_c_orm_real_proj_dir)
+            unset(_c_orm_cand)
+        endif()
+
+        if(NOT "${_c_orm_local_src}" STREQUAL "")
+            FetchContent_Declare(
+                ${dep_name}
+                SOURCE_DIR "${_c_orm_local_src}"
+                ${ARGN}
+            )
+        else()
+            FetchContent_Declare(
+                ${dep_name}
+                GIT_REPOSITORY "${git_repo}"
+                GIT_TAG master
+                ${ARGN}
             )
         endif()
+        FetchContent_MakeAvailable(${dep_name})
+        unset(_c_orm_local_src)
+        unset(_c_orm_dep_upper)
+        unset(_c_orm_dep_upper_us)
+        unset(_c_orm_dep_upper_hy)
+    endif()
+    c_orm_configure_dep_target(${target_name})
+endmacro()
+
+# ==============================================================================
+# 5. Dependencies (Local ../${PROJECT_NAME} first, fallback to GitHub master)
+# ==============================================================================
+foreach(_cs_var CDD_CHARSET CFS_CHARSET C_STR_SPAN_CHARSET)
+    set(${_cs_var} "${C_ORM_CHARSET}" CACHE STRING "" FORCE)
+endforeach()
+if(C_ORM_THREADING)
+    set(_c_orm_dep_threading "Multi-threaded")
+    set(_c_orm_dep_threading_bool "ON")
+else()
+    set(_c_orm_dep_threading "Single-threaded")
+    set(_c_orm_dep_threading_bool "OFF")
+endif()
+set(CDD_THREADING "${_c_orm_dep_threading_bool}" CACHE STRING "Threading for cdd" FORCE)
+set(CFS_THREADING "${_c_orm_dep_threading}" CACHE STRING "Threading for c-fs" FORCE)
+set(C_STR_SPAN_THREADING "${_c_orm_dep_threading_bool}" CACHE STRING "Threading for c-str-span" FORCE)
+
+if("${_C_ORM_RTC_FLAG}" STREQUAL "")
+    set(_c_orm_dep_rtc "OFF")
+else()
+    string(REGEX REPLACE "^/" "" _c_orm_dep_rtc "${_C_ORM_RTC_FLAG}")
+endif()
+foreach(_rtc_var CDD_MSVC_RTC CFS_MSVC_RTC C_STR_SPAN_MSVC_RTC C89STRINGUTILS_MSVC_RTC)
+    set(${_rtc_var} "${_c_orm_dep_rtc}" CACHE STRING "" FORCE)
+endforeach()
+
+foreach(_lto_var CFS_LTO C_STR_SPAN_LTO C89STRINGUTILS_LTO)
+    set(${_lto_var} ${_C_ORM_IPO_SUPPORTED} CACHE BOOL "" FORCE)
+endforeach()
+
+if(MSVC)
+    if(_C_ORM_DEP_CRT_LINKAGE STREQUAL "Static")
+        set(C_CDD_STATIC_CRT ON CACHE BOOL "" FORCE)
+    else()
+        set(C_CDD_STATIC_CRT OFF CACHE BOOL "" FORCE)
+    endif()
+    foreach(_crt_var CDD_CRT_LINKAGE C_CDD_CRT_LINKAGE CFS_CRT_LINKAGE C_STR_SPAN_CRT_LINKAGE C89STRINGUTILS_CRT_LINKAGE)
+        set(${_crt_var} "${_C_ORM_DEP_CRT_LINKAGE}" CACHE STRING "" FORCE)
     endforeach()
+endif()
+
+if(IS_SYMLINK "${PROJECT_BINARY_DIR}/_deps")
+    get_filename_component(_c_orm_real_deps "${PROJECT_BINARY_DIR}/_deps" REALPATH)
+    set(FETCHCONTENT_BASE_DIR "${_c_orm_real_deps}" CACHE PATH "FetchContent base dir" FORCE)
+endif()
+
+include(FetchContent)
+set(FETCHCONTENT_UPDATES_DISCONNECTED ON CACHE BOOL "Don't update dependencies on reconfigure")
+option(C_ORM_FORCE_FETCH_MASTER "Clear cached FETCHCONTENT_SOURCE_DIR_* overrides and refresh master" OFF)
+if(C_ORM_FORCE_FETCH_MASTER)
+    set(FETCHCONTENT_UPDATES_DISCONNECTED OFF CACHE BOOL "Don't update dependencies on reconfigure" FORCE)
+    foreach(_dep CFS C_FS C-FS CDD_C CDD-C C89STRINGUTILS PARSON C_STR_SPAN C-STR-SPAN GREATEST SQLITE3)
+        unset(FETCHCONTENT_UPDATES_DISCONNECTED_${_dep} CACHE)
+        unset(FETCHCONTENT_SOURCE_DIR_${_dep} CACHE)
+    endforeach()
+endif()
+
+set(_c_orm_had_build_testing FALSE)
+if(DEFINED BUILD_TESTING)
+    set(_c_orm_had_build_testing TRUE)
+    set(_c_orm_saved_build_testing "${BUILD_TESTING}")
+endif()
+foreach(_sub_test_var
+    BUILD_TESTING C_CDD_BUILD_TESTS CDD_BUILD_TESTS C_CDD_INSTALL
+    CFS_BUILD_TESTS CFS_BUILD_TESTING CFS_INSTALL C_FS_BUILD_TESTS C_FS_BUILD_TESTING
+    C_STR_SPAN_BUILD_TESTING C_STR_SPAN_INSTALL
+    C89STRINGUTILS_BUILD_TESTING C89STRINGUTILS_INSTALL
+    GREATEST_BUILD_TESTING PARSON_BUILD_TESTING)
+    set(${_sub_test_var} OFF)
+endforeach()
+
+c_orm_fetch_dep(c_str_span c_str_span "c-str-span" "https://github.com/SamuelMarks/c-str-span.git")
+c_orm_fetch_dep(c89stringutils c89stringutils "c89stringutils" "https://github.com/offscale/c89stringutils.git")
+c_orm_fetch_dep(cfs cfs "c-fs" "https://github.com/SamuelMarks/c-fs.git")
+
+if((C_ORM_BUILD_TESTS OR C_ORM_BUILD_BENCHMARKS) AND NOT TARGET c_orm_greatest)
     FetchContent_Declare(
-        cdd_c
-        GIT_REPOSITORY https://github.com/SamuelMarks/cdd-c.git
+        greatest
+        GIT_REPOSITORY https://github.com/SamuelMarks/greatest.git
         GIT_TAG master
+        SOURCE_SUBDIR _c_orm_header_only_greatest
     )
-    set(c_orm_SOURCE_DIR ${CMAKE_SOURCE_DIR})
-    if(NOT TARGET c_cdd)
-        FetchContent_MakeAvailable(cdd_c)
+    FetchContent_MakeAvailable(greatest)
+    add_library(c_orm_greatest INTERFACE)
+    target_include_directories(c_orm_greatest SYSTEM INTERFACE "$<BUILD_INTERFACE:${greatest_SOURCE_DIR}>")
+    target_compile_definitions(c_orm_greatest INTERFACE GREATEST_USE_TIME=0)
+endif()
+
+c_orm_fetch_dep(parson parson "" "https://github.com/SamuelMarks/parson.git" EXCLUDE_FROM_ALL)
+if(TARGET parson)
+    if(NOT TARGET parson::parson)
+        add_library(parson::parson ALIAS parson)
+    endif()
+    if(DEFINED parson_SOURCE_DIR AND NOT "${parson_SOURCE_DIR}" STREQUAL "")
+        target_include_directories(parson SYSTEM PUBLIC
+            "$<BUILD_INTERFACE:${parson_SOURCE_DIR}>"
+            "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
+        )
     endif()
 endif()
+
+if(NOT TARGET c_cdd)
+    if(C_CDD_INSTALL)
+        foreach(_cdd_export_dep cfs cfs_build_flags c89stringutils c_str_span c_str_span_compiler_flags)
+            if(TARGET ${_cdd_export_dep})
+                get_target_property(_cdd_dep_imported ${_cdd_export_dep} IMPORTED)
+                get_target_property(_cdd_dep_aliased ${_cdd_export_dep} ALIASED_TARGET)
+                if(NOT _cdd_dep_imported AND NOT _cdd_dep_aliased)
+                    install(TARGETS ${_cdd_export_dep}
+                        EXPORT "c_cddTargets"
+                        ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+                        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+                        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+                        PUBLIC_HEADER DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+                    )
+                endif()
+            endif()
+        endforeach()
+    endif()
+    set(c_orm_SOURCE_DIR "${PROJECT_SOURCE_DIR}")
+endif()
+c_orm_fetch_dep(c_cdd cdd_c "" "https://github.com/SamuelMarks/cdd-c.git")
 if(MSVC AND NOT MSVC_VERSION LESS 1800 AND TARGET c_cdd)
     target_compile_options(c_cdd PRIVATE /FIstdbool.h)
 endif()
-if(NOT WIN32 AND NOT APPLE AND NOT EMSCRIPTEN AND TARGET c_cdd)
-    find_package(OpenSSL QUIET)
-    if(OPENSSL_FOUND)
-        target_link_libraries(c_cdd PUBLIC OpenSSL::Crypto)
-    else()
-        target_link_libraries(c_cdd PUBLIC crypto)
-    endif()
+if(EMSCRIPTEN AND TARGET c_cdd)
+    target_compile_definitions(c_cdd PRIVATE CDD_NO_UCONTEXT=1)
 endif()
 
-set(BUILD_TESTING "${OLD_BUILD_TESTING_VAL}")
-foreach(_cov_var ${_c_orm_cov_flag_vars})
-    set(${_cov_var} "${_c_orm_saved_${_cov_var}}")
-endforeach()
+if(_c_orm_had_build_testing)
+    set(BUILD_TESTING "${_c_orm_saved_build_testing}")
+else()
+    unset(BUILD_TESTING)
+endif()
 
-add_library(c-orm
+# ==============================================================================
+# 6. Core Libraries: c-orm & c-orm-async
+# ==============================================================================
+if(_C_ORM_IS_DOS)
+    set(_c_orm_lib_type STATIC)
+else()
+    set(_c_orm_lib_type)
+endif()
+
+add_library(c-orm ${_c_orm_lib_type}
     src/cdd_c_compat.c
+    src/c_orm_fs.c
     src/c_orm_db.c
     src/c_orm_log.c
     src/c_orm_alloc.c
@@ -395,65 +758,62 @@ add_library(c-orm
     src/c_orm_uuid.c
     src/c_orm_migrations.c
     src/c_orm_modality.c
-      src/abstract_struct.c
-      src/cdd_c_ir.c
-      src/hydrate_router.c
-      src/migration.c
-      src/migration_runner.c
-      src/orm_gen.c
-      src/query_projection.c
-      src/c_orm_c_to_sql.c
-      src/c_orm_sql.c
-      src/c_orm_sql_to_c.c
-
+    src/abstract_struct.c
+    src/cdd_c_ir.c
+    src/hydrate_router.c
+    src/migration.c
+    src/migration_runner.c
+    src/orm_gen.c
+    src/query_projection.c
+    src/c_orm_c_to_sql.c
+    src/c_orm_sql.c
+    src/c_orm_sql_to_c.c
 )
-set_target_properties(c-orm PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+c_orm_configure_library(c-orm)
 
-target_compile_options(c-orm PRIVATE ${C_ORM_STRICT_OPTIONS} ${C_ORM_WRITE_STRINGS_OPTION})
-
-target_include_directories(c-orm PUBLIC include)
-target_link_libraries(c-orm PUBLIC c_cdd cfs c89stringutils c_str_span)
-if(TARGET c_cdd)
-    add_dependencies(c-orm c_cdd)
+if(DEFINED cdd_c_SOURCE_DIR AND NOT "${cdd_c_SOURCE_DIR}" STREQUAL "")
+    target_include_directories(c-orm SYSTEM PUBLIC
+        "$<BUILD_INTERFACE:${cdd_c_SOURCE_DIR}/include>"
+        "$<BUILD_INTERFACE:${cdd_c_SOURCE_DIR}/src>"
+        "$<BUILD_INTERFACE:${cdd_c_BINARY_DIR}/src>"
+    )
 endif()
-target_include_directories(c-orm PUBLIC "$<BUILD_INTERFACE:${cdd_c_SOURCE_DIR}/include>" "$<BUILD_INTERFACE:${cdd_c_SOURCE_DIR}/src>" "$<BUILD_INTERFACE:${cdd_c_BINARY_DIR}/src>")
-if(NOT WIN32 AND NOT APPLE AND NOT EMSCRIPTEN)
-    find_package(OpenSSL QUIET)
-    if(OPENSSL_FOUND)
-        target_link_libraries(c-orm PUBLIC OpenSSL::Crypto)
-    else()
-        target_link_libraries(c-orm PUBLIC crypto)
+
+target_link_libraries(c-orm
+    PUBLIC
+        c_cdd
+        c_str_span
+    PRIVATE
+        cfs
+        c89stringutils
+)
+
+if(C_ORM_THREADING)
+    if(TARGET Threads::Threads)
+        target_link_libraries(c-orm PUBLIC Threads::Threads)
     endif()
+else()
+    target_compile_definitions(c-orm PUBLIC C_ORM_NO_THREADS)
 endif()
 
-target_compile_definitions(c-orm PUBLIC $<$<BOOL:${BUILD_SHARED_LIBS}>:C_ORM_SHARED>)
+if(C_ORM_ENABLE_TEST_ALLOCATOR)
+    target_compile_definitions(c-orm PUBLIC C_ORM_TEST_ALLOCATOR)
+endif()
 
-# Step 211: Separate c-orm-async library
-add_library(c-orm-async src/c_orm_async.c)
-set_target_properties(c-orm-async PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
-target_compile_options(c-orm-async PRIVATE ${C_ORM_STRICT_OPTIONS} ${C_ORM_WRITE_STRINGS_OPTION})
-target_include_directories(c-orm-async PUBLIC include)
+add_library(c-orm-async ${_c_orm_lib_type} src/c_orm_async.c)
+c_orm_configure_library(c-orm-async)
 target_link_libraries(c-orm-async PUBLIC c-orm)
-target_compile_definitions(c-orm-async PUBLIC $<$<BOOL:${BUILD_SHARED_LIBS}>:C_ORM_SHARED>)
 
-set(C_ORM_SQLITE "LINKED" CACHE STRING "Enable SQLite driver (LINKED, DYNAMIC, OFF)")
-set(C_ORM_POSTGRESQL "OFF" CACHE STRING "Enable PostgreSQL driver (LINKED, DYNAMIC, OFF)")
-set(C_ORM_MYSQL "OFF" CACHE STRING "Enable MySQL driver (LINKED, DYNAMIC, OFF)")
-option(C_ORM_ENABLE_ODBC "Enable Generic ODBC driver support" ON)
-option(C_ORM_ENABLE_DB2 "Enable IBM Db2 CLI/ODBC driver support" ON)
-option(C_ORM_ENABLE_COPYBOOK "Enable COBOL Copybook parser and codegen" ON)
-option(C_ORM_LINK_ODBC "Directly link against system/vcpkg ODBC library instead of runtime dlopen/LoadLibrary" OFF)
-option(C_ORM_LINK_DB2 "Directly link against IBM Db2 CLI library (libdb2) when IBM_DB_HOME is present" OFF)
+# ==============================================================================
+# 7. Database Driver Backends (Target-Scoped)
+# ==============================================================================
+set(_c_orm_needs_dl FALSE)
 
-if(C_ORM_ENABLE_ODBC)
-    target_compile_definitions(c-orm PUBLIC C_ORM_ENABLE_ODBC)
-endif()
-if(C_ORM_ENABLE_DB2)
-    target_compile_definitions(c-orm PUBLIC C_ORM_ENABLE_DB2)
-endif()
-if(C_ORM_ENABLE_COPYBOOK)
-    target_compile_definitions(c-orm PUBLIC C_ORM_ENABLE_COPYBOOK)
-endif()
+foreach(_feat ODBC DB2 COPYBOOK)
+    if(C_ORM_ENABLE_${_feat})
+        target_compile_definitions(c-orm PUBLIC "C_ORM_ENABLE_${_feat}")
+    endif()
+endforeach()
 
 if(C_ORM_LINK_ODBC)
     target_compile_definitions(c-orm PRIVATE C_ORM_LINK_ODBC)
@@ -463,8 +823,8 @@ if(C_ORM_LINK_ODBC)
         find_package(ODBC REQUIRED)
         target_link_libraries(c-orm PRIVATE ODBC::ODBC)
     endif()
-elseif((C_ORM_ENABLE_ODBC OR C_ORM_ENABLE_DB2) AND NOT WIN32 AND NOT EMSCRIPTEN)
-    target_link_libraries(c-orm PRIVATE ${CMAKE_DL_LIBS})
+elseif(C_ORM_ENABLE_ODBC OR C_ORM_ENABLE_DB2)
+    set(_c_orm_needs_dl TRUE)
 endif()
 
 if(C_ORM_LINK_DB2)
@@ -475,71 +835,56 @@ if(C_ORM_LINK_DB2)
     target_link_libraries(c-orm PRIVATE db2)
 endif()
 
-if(EMSCRIPTEN)
-    set(C_ORM_POSTGRESQL "OFF" CACHE STRING "Enable PostgreSQL driver (LINKED, DYNAMIC, OFF)" FORCE)
-    set(C_ORM_MYSQL "OFF" CACHE STRING "Enable MySQL driver (LINKED, DYNAMIC, OFF)" FORCE)
-    set(C_ORM_SQLITE "LINKED" CACHE STRING "Enable SQLite driver (LINKED, DYNAMIC, OFF)" FORCE)
-endif()
-
+set(_c_orm_sqlite_target "")
 if(C_ORM_SQLITE STREQUAL "LINKED")
-    if(NOT (CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Windows" AND NOT DEFINED CMAKE_TOOLCHAIN_FILE))
+    if(NOT (CMAKE_CROSSCOMPILING AND (CMAKE_SYSTEM_NAME STREQUAL "Windows" OR _C_ORM_IS_DOS) AND NOT DEFINED CMAKE_TOOLCHAIN_FILE))
         find_package(unofficial-sqlite3 CONFIG QUIET)
-        if( NOT TARGET unofficial::sqlite3::sqlite3)
+        if(NOT TARGET unofficial::sqlite3::sqlite3)
             find_package(SQLite3 QUIET)
         endif()
     endif()
     if(TARGET unofficial::sqlite3::sqlite3)
-        target_compile_definitions(c-orm PUBLIC C_ORM_SQLITE_LINKED C_ORM_ENABLE_SQLITE)
-        target_link_libraries(c-orm PRIVATE unofficial::sqlite3::sqlite3)
-        set(C_ORM_SQLITE_TARGET unofficial::sqlite3::sqlite3 CACHE INTERNAL "SQLite3 target name")
+        set(_c_orm_sqlite_target unofficial::sqlite3::sqlite3)
+    elseif(TARGET SQLite3::SQLite3)
+        set(_c_orm_sqlite_target SQLite3::SQLite3)
+    elseif(TARGET SQLite::SQLite3)
+        set(_c_orm_sqlite_target SQLite::SQLite3)
+    elseif(SQLite3_FOUND AND NOT "${SQLite3_LIBRARIES}" STREQUAL "")
+        add_library(c_orm_sqlite_imported INTERFACE)
+        target_include_directories(c_orm_sqlite_imported SYSTEM INTERFACE ${SQLite3_INCLUDE_DIRS})
+        target_link_libraries(c_orm_sqlite_imported INTERFACE ${SQLite3_LIBRARIES})
+        set(_c_orm_sqlite_target c_orm_sqlite_imported)
     else()
-        if(TARGET SQLite3::SQLite3)
-            target_compile_definitions(c-orm PUBLIC C_ORM_SQLITE_LINKED C_ORM_ENABLE_SQLITE)
-            target_link_libraries(c-orm PRIVATE SQLite3::SQLite3)
-            set(C_ORM_SQLITE_TARGET SQLite3::SQLite3 CACHE INTERNAL "SQLite3 target name")
-        elseif(SQLite3_FOUND AND NOT SQLite3_LIBRARIES STREQUAL "")
-            target_compile_definitions(c-orm PUBLIC C_ORM_SQLITE_LINKED C_ORM_ENABLE_SQLITE)
-            target_include_directories(c-orm PRIVATE ${SQLite3_INCLUDE_DIRS})
-            target_link_libraries(c-orm PRIVATE ${SQLite3_LIBRARIES})
-            set(C_ORM_SQLITE_TARGET ${SQLite3_LIBRARIES} CACHE INTERNAL "SQLite3 target name")
-        else()
-            include(FetchContent)
-            FetchContent_Declare(
-                sqlite3
-                URL https://www.sqlite.org/2024/sqlite-amalgamation-3450200.zip
-            )
-            if(NOT TARGET sqlite3)
+        FetchContent_Declare(sqlite3 URL https://www.sqlite.org/2024/sqlite-amalgamation-3450200.zip)
+        if(NOT TARGET sqlite3)
             FetchContent_MakeAvailable(sqlite3)
-            endif()
-            if(NOT TARGET sqlite3)
-                add_library(sqlite3 STATIC ${sqlite3_SOURCE_DIR}/sqlite3.c)
-                target_include_directories(sqlite3 SYSTEM PUBLIC ${sqlite3_SOURCE_DIR})
-                if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-                    target_compile_options(sqlite3 PRIVATE -fno-profile-arcs -fno-test-coverage)
-                endif()
-            endif()
-            target_compile_definitions(c-orm PUBLIC C_ORM_SQLITE_LINKED C_ORM_ENABLE_SQLITE)
-            target_link_libraries(c-orm PRIVATE sqlite3)
-            set(C_ORM_SQLITE_TARGET sqlite3 CACHE INTERNAL "SQLite3 target name")
         endif()
+        if(NOT TARGET sqlite3)
+            add_library(sqlite3 STATIC "${sqlite3_SOURCE_DIR}/sqlite3.c")
+            target_include_directories(sqlite3 SYSTEM PUBLIC "$<BUILD_INTERFACE:${sqlite3_SOURCE_DIR}>")
+            c_orm_configure_dep_target(sqlite3)
+        endif()
+        set(_c_orm_sqlite_target sqlite3)
     endif()
+    target_compile_definitions(c-orm PUBLIC C_ORM_SQLITE_LINKED C_ORM_ENABLE_SQLITE)
+    target_link_libraries(c-orm PRIVATE ${_c_orm_sqlite_target})
 elseif(C_ORM_SQLITE STREQUAL "DYNAMIC")
     target_compile_definitions(c-orm PUBLIC C_ORM_SQLITE_DYNAMIC C_ORM_ENABLE_SQLITE)
-    if(NOT WIN32 AND NOT EMSCRIPTEN)
-        target_link_libraries(c-orm PRIVATE ${CMAKE_DL_LIBS})
-    endif()
+    set(_c_orm_needs_dl TRUE)
 endif()
 
 if(C_ORM_POSTGRESQL STREQUAL "LINKED")
     find_package(PostgreSQL REQUIRED)
     target_compile_definitions(c-orm PUBLIC C_ORM_POSTGRESQL_LINKED C_ORM_ENABLE_POSTGRESQL)
-    target_include_directories(c-orm PRIVATE ${PostgreSQL_INCLUDE_DIRS})
-    target_link_libraries(c-orm PRIVATE PostgreSQL::PostgreSQL)
+    if(TARGET PostgreSQL::PostgreSQL)
+        target_link_libraries(c-orm PRIVATE PostgreSQL::PostgreSQL)
+    else()
+        target_include_directories(c-orm SYSTEM PRIVATE ${PostgreSQL_INCLUDE_DIRS})
+        target_link_libraries(c-orm PRIVATE ${PostgreSQL_LIBRARIES})
+    endif()
 elseif(C_ORM_POSTGRESQL STREQUAL "DYNAMIC")
     target_compile_definitions(c-orm PUBLIC C_ORM_POSTGRESQL_DYNAMIC C_ORM_ENABLE_POSTGRESQL)
-    if(NOT WIN32 AND NOT EMSCRIPTEN)
-        target_link_libraries(c-orm PRIVATE ${CMAKE_DL_LIBS})
-    endif()
+    set(_c_orm_needs_dl TRUE)
 endif()
 
 if(C_ORM_MYSQL STREQUAL "LINKED")
@@ -548,206 +893,160 @@ if(C_ORM_MYSQL STREQUAL "LINKED")
     target_link_libraries(c-orm PRIVATE unofficial::libmariadb)
 elseif(C_ORM_MYSQL STREQUAL "DYNAMIC")
     target_compile_definitions(c-orm PUBLIC C_ORM_MYSQL_DYNAMIC C_ORM_ENABLE_MYSQL)
-    if(NOT WIN32 AND NOT EMSCRIPTEN)
-        target_link_libraries(c-orm PRIVATE ${CMAKE_DL_LIBS})
+    set(_c_orm_needs_dl TRUE)
+endif()
+
+if(_c_orm_needs_dl AND NOT WIN32 AND NOT EMSCRIPTEN AND NOT _C_ORM_IS_DOS)
+    target_link_libraries(c-orm PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+# ==============================================================================
+# 8. CLI Executable (c-orm-cli)
+# ==============================================================================
+if((C_ORM_BUILD_CLI OR C_ORM_BUILD_TESTS) AND NOT _C_ORM_IS_DOS)
+    set(_c_orm_cli_link_opts "")
+    if(EMSCRIPTEN)
+        list(APPEND _c_orm_cli_link_opts "SHELL:-s NODERAWFS=1" "SHELL:-s USE_PTHREADS=1" "SHELL:-s STACK_SIZE=5MB")
+    endif()
+    c_orm_add_executable(c-orm-cli
+        SOURCES src/c_orm_cli.c
+        LINK_OPTIONS ${_c_orm_cli_link_opts}
+    )
+
+    if(WIN32 AND BUILD_SHARED_LIBS)
+        add_custom_command(TARGET c-orm-cli POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:c-orm-cli> $<TARGET_FILE_DIR:c-orm-cli>
+            COMMAND_EXPAND_LISTS
+        )
+        if(MSVC AND CMAKE_CROSSCOMPILING)
+            get_filename_component(_msvc_bin_dir "${CMAKE_C_COMPILER}" DIRECTORY)
+            get_filename_component(_msvc_root_dir "${_msvc_bin_dir}/../.." ABSOLUTE)
+            file(GLOB _msvc_dbg_crt "${_msvc_root_dir}/VC/Redist/MSVC/*/debug_nonredist/x64/Microsoft.VC14*.DebugCRT/*.dll")
+            file(GLOB _msvc_rel_crt "${_msvc_root_dir}/VC/Redist/MSVC/*/x64/Microsoft.VC14*.CRT/*.dll")
+            file(GLOB _msvc_ucrt "${_msvc_root_dir}/Windows Kits/10/bin/*/x64/ucrt/*.dll")
+            foreach(_crt_list _msvc_dbg_crt _msvc_rel_crt _msvc_ucrt)
+                if(${_crt_list})
+                    add_custom_command(TARGET c-orm-cli POST_BUILD
+                        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${${_crt_list}} $<TARGET_FILE_DIR:c-orm-cli>
+                    )
+                endif()
+            endforeach()
+        elseif(MSVC)
+            set(CMAKE_INSTALL_UCRT_LIBRARIES TRUE)
+            set(CMAKE_INSTALL_DEBUG_LIBRARIES TRUE)
+            include(InstallRequiredSystemLibraries)
+            if(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+                add_custom_command(TARGET c-orm-cli POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} $<TARGET_FILE_DIR:c-orm-cli>
+                )
+            endif()
+        endif()
     endif()
 endif()
 
-
-if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
-    option(C_ORM_TESTING "Build tests" ON)
-    option(C_ORM_BUILD_TESTS "Build tests" ${C_ORM_TESTING})
-    if(C_ORM_BUILD_TESTS)
+# ==============================================================================
+# 9. Tests, Benchmarks, and Examples
+# ==============================================================================
+if(C_ORM_BUILD_TESTS)
+    if(C_ORM_IS_TOP_LEVEL)
         set(BUILD_TESTING ON CACHE BOOL "Build the testing tree." FORCE)
         include(CTest)
-        enable_testing()
-        add_subdirectory(tests/e2e)
-        add_executable(c_orm_perfect src/perfect.c)
-        target_link_libraries(c_orm_perfect PRIVATE c-orm)
-        if(C_ORM_STRICT_OPTIONS)
-            target_compile_options(c_orm_perfect PRIVATE ${C_ORM_STRICT_OPTIONS} ${C_ORM_WRITE_STRINGS_OPTION})
-        endif()
-        add_test(NAME perfect COMMAND c_orm_perfect)
     endif()
+    enable_testing()
 endif()
 
-option(C_ORM_BUILD_BENCHMARKS "Build benchmarks" OFF)
-option(C_ORM_BUILD_EXAMPLES "Build examples" ON)
+if(C_ORM_BUILD_TESTS OR C_ORM_BUILD_BENCHMARKS)
+    add_subdirectory(tests/e2e)
+endif()
 
+if(C_ORM_BUILD_TESTS)
+    c_orm_add_executable(c_orm_perfect
+        SOURCES src/perfect.c
+        TEST_NAME perfect
+    )
+    c_orm_add_executable(c_orm_standalone_fixtures
+        GREATEST
+        SOURCES tests/test_standalone_fixtures.c
+        INCLUDES "${PROJECT_SOURCE_DIR}/tests"
+        TEST_NAME standalone_fixtures
+    )
+    c_orm_add_executable(c_orm_legacy_cdd_db
+        GREATEST
+        SOURCES tests/test_legacy_cdd_db.c
+        INCLUDES
+            "${PROJECT_SOURCE_DIR}/src"
+            "${PROJECT_SOURCE_DIR}/tests"
+            "${PROJECT_SOURCE_DIR}/tests/e2e"
+        TEST_NAME legacy_cdd_db
+    )
+endif()
 
 if(C_ORM_BUILD_BENCHMARKS)
-# Steps 216-218: Benchmarking suite
-if(WIN32 AND BUILD_SHARED_LIBS AND TARGET c89stringutils AND TARGET cfs)
-    set(CDD_ENV_CMD ${CMAKE_COMMAND} -E env "PATH=$<TARGET_FILE_DIR:c89stringutils>;$<TARGET_FILE_DIR:cfs>;$ENV{PATH}")
-else()
-    set(CDD_ENV_CMD)
-endif()
-
-file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/tests/e2e)
-
-
-
-add_executable(c_orm_benchmarks tests/benchmarks/test_benchmarks.c )
-add_dependencies(c_orm_benchmarks e2e_models)
-target_link_libraries(c_orm_benchmarks PRIVATE e2e_models)
-target_include_directories(c_orm_benchmarks PRIVATE
-    tests
-    ${CMAKE_CURRENT_BINARY_DIR}/tests/e2e
-    ${CMAKE_CURRENT_BINARY_DIR}/tests/e2e/test_downloads
-    ${greatest_SOURCE_DIR}
-)
-if(MSVC)
-
-endif()
-target_link_libraries(c_orm_benchmarks PRIVATE c-orm)
-if(C_ORM_STRICT_OPTIONS)
-    target_compile_options(c_orm_benchmarks PRIVATE ${C_ORM_STRICT_OPTIONS})
-endif()
-if(BUILD_TESTING)
-    add_test(NAME benchmarks COMMAND c_orm_benchmarks)
-endif()
-endif()
-
-add_executable(c_orm_standalone_fixtures tests/test_standalone_fixtures.c)
-target_link_libraries(c_orm_standalone_fixtures PRIVATE c-orm)
-target_include_directories(c_orm_standalone_fixtures PRIVATE tests ${greatest_SOURCE_DIR})
-if(C_ORM_STRICT_OPTIONS)
-    target_compile_options(c_orm_standalone_fixtures PRIVATE ${C_ORM_STRICT_OPTIONS})
-endif()
-if(BUILD_TESTING)
-    add_test(NAME standalone_fixtures COMMAND c_orm_standalone_fixtures)
-endif()
-
-add_executable(c_orm_legacy_cdd_db tests/test_legacy_cdd_db.c)
-target_link_libraries(c_orm_legacy_cdd_db PRIVATE c-orm)
-target_include_directories(c_orm_legacy_cdd_db PRIVATE
-    src
-    tests
-    tests/e2e
-    ${greatest_SOURCE_DIR}
-)
-if(C_ORM_STRICT_OPTIONS)
-    target_compile_options(c_orm_legacy_cdd_db PRIVATE ${C_ORM_STRICT_OPTIONS})
-endif()
-if(BUILD_TESTING)
-    add_test(NAME legacy_cdd_db COMMAND c_orm_legacy_cdd_db)
+    c_orm_add_executable(c_orm_benchmarks
+        GREATEST
+        SOURCES tests/benchmarks/test_benchmarks.c
+        LIBS e2e_models
+        INCLUDES
+            "${PROJECT_SOURCE_DIR}/tests"
+            "${PROJECT_BINARY_DIR}/tests/e2e"
+            "${PROJECT_BINARY_DIR}/tests/e2e/test_downloads"
+        TEST_NAME benchmarks
+    )
 endif()
 
 if(C_ORM_BUILD_EXAMPLES)
-# Steps 282-283: Sample applications
-add_executable(c_orm_example_blog examples/blog.c)
-target_link_libraries(c_orm_example_blog PRIVATE c-orm)
-if(C_ORM_STRICT_OPTIONS)
-    target_compile_options(c_orm_example_blog PRIVATE ${C_ORM_STRICT_OPTIONS} ${C_ORM_WRITE_STRINGS_OPTION})
+    foreach(_example blog relationships dashboard cobol_db2_ledger)
+        set(_ex_libs "")
+        if(_example STREQUAL "dashboard")
+            set(_ex_libs c_cdd)
+        endif()
+        c_orm_add_executable("c_orm_example_${_example}"
+            SOURCES "examples/${_example}.c"
+            LIBS ${_ex_libs}
+            TEST_NAME "example_${_example}"
+        )
+    endforeach()
 endif()
 
-add_executable(c_orm_example_relationships examples/relationships.c)
-target_link_libraries(c_orm_example_relationships PRIVATE c-orm)
-if(C_ORM_STRICT_OPTIONS)
-    target_compile_options(c_orm_example_relationships PRIVATE ${C_ORM_STRICT_OPTIONS} ${C_ORM_WRITE_STRINGS_OPTION})
-endif()
-add_executable(c_orm_example_dashboard examples/dashboard.c)
-target_link_libraries(c_orm_example_dashboard PRIVATE c-orm c_cdd)
-if(C_ORM_STRICT_OPTIONS)
-    target_compile_options(c_orm_example_dashboard PRIVATE ${C_ORM_STRICT_OPTIONS} ${C_ORM_WRITE_STRINGS_OPTION})
-endif()
-add_executable(c_orm_example_cobol_db2_ledger examples/cobol_db2_ledger.c)
-target_link_libraries(c_orm_example_cobol_db2_ledger PRIVATE c-orm)
-if(C_ORM_STRICT_OPTIONS)
-    target_compile_options(c_orm_example_cobol_db2_ledger PRIVATE ${C_ORM_STRICT_OPTIONS} ${C_ORM_WRITE_STRINGS_OPTION})
-endif()
-if(BUILD_TESTING)
-    add_test(NAME example_blog COMMAND c_orm_example_blog)
-    add_test(NAME example_dashboard COMMAND c_orm_example_dashboard)
-    add_test(NAME example_relationships COMMAND c_orm_example_relationships)
-    add_test(NAME example_cobol_db2_ledger COMMAND c_orm_example_cobol_db2_ledger)
-endif()
-endif()
+# ==============================================================================
+# 10. Installation, pkg-config, and Packaging
+# ==============================================================================
+if(C_ORM_INSTALL)
+    if(C_ORM_BUILD_CLI AND TARGET c-orm-cli)
+        install(TARGETS c-orm-cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
 
-# Steps 287-290: Packaging and Distribution
-set(CPACK_PACKAGE_NAME "c-orm")
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Automated Object Relational Mapping for C89")
-set(CPACK_PACKAGE_VERSION "0.1.0")
-set(CPACK_PACKAGE_CONTACT "Samuel Marks")
-
-include(GNUInstallDirs)
-if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
-# Phase 4: CLI
-add_executable(c-orm-cli src/c_orm_cli.c)
-target_compile_options(c-orm-cli PRIVATE ${C_ORM_STRICT_OPTIONS} ${C_ORM_WRITE_STRINGS_OPTION})
-target_link_libraries(c-orm-cli PRIVATE c-orm)
-if(EMSCRIPTEN)
-    target_link_options(c-orm-cli PRIVATE "SHELL:-s NODERAWFS=1" "SHELL:-s USE_PTHREADS=1" "SHELL:-s STACK_SIZE=5MB")
-endif()
-
-if(WIN32 AND BUILD_SHARED_LIBS)
-    add_custom_command(TARGET c-orm-cli POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_RUNTIME_DLLS:c-orm-cli> $<TARGET_FILE_DIR:c-orm-cli>
-        COMMAND_EXPAND_LISTS
+    install(TARGETS c-orm c-orm-async
+        EXPORT c-orm-targets
+        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+        INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
     )
-    if(MSVC AND CMAKE_CROSSCOMPILING)
-        get_filename_component(MSVC_BIN_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
-        get_filename_component(MSVC_ROOT_DIR "${MSVC_BIN_DIR}/../.." ABSOLUTE)
-        file(GLOB MSVC_DEBUG_CRT "${MSVC_ROOT_DIR}/VC/Redist/MSVC/*/debug_nonredist/x64/Microsoft.VC14*.DebugCRT/*.dll")
-        file(GLOB MSVC_RELEASE_CRT "${MSVC_ROOT_DIR}/VC/Redist/MSVC/*/x64/Microsoft.VC14*.CRT/*.dll")
-        file(GLOB MSVC_UCRT "${MSVC_ROOT_DIR}/Windows Kits/10/bin/*/x64/ucrt/*.dll")
+    install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 
-        if(MSVC_DEBUG_CRT)
-            add_custom_command(TARGET c-orm-cli POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MSVC_DEBUG_CRT} $<TARGET_FILE_DIR:c-orm-cli>
-            )
-        endif()
-        if(MSVC_RELEASE_CRT)
-            add_custom_command(TARGET c-orm-cli POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MSVC_RELEASE_CRT} $<TARGET_FILE_DIR:c-orm-cli>
-            )
-        endif()
-        if(MSVC_UCRT)
-            add_custom_command(TARGET c-orm-cli POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MSVC_UCRT} $<TARGET_FILE_DIR:c-orm-cli>
-            )
-        endif()
-    elseif(MSVC)
-        set(CMAKE_INSTALL_UCRT_LIBRARIES TRUE)
-        set(CMAKE_INSTALL_DEBUG_LIBRARIES TRUE)
-        include(InstallRequiredSystemLibraries)
-        if(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
-            add_custom_command(TARGET c-orm-cli POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} $<TARGET_FILE_DIR:c-orm-cli>
-            )
-        endif()
+    set(_c_orm_pc_file "${PROJECT_BINARY_DIR}/c-orm.pc")
+    file(WRITE "${_c_orm_pc_file}"
+        "prefix=${CMAKE_INSTALL_PREFIX}\n"
+        "exec_prefix=\${prefix}\n"
+        "libdir=\${exec_prefix}/${CMAKE_INSTALL_LIBDIR}\n"
+        "includedir=\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}\n\n"
+        "Name: c-orm\n"
+        "Description: Automated Object Relational Mapping for C89\n"
+        "Version: ${PROJECT_VERSION}\n"
+        "Libs: -L\${libdir} -lc-orm -lc-orm-async\n"
+        "Cflags: -I\${includedir}\n"
+    )
+    install(FILES "${_c_orm_pc_file}" DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
+
+    if(C_ORM_IS_TOP_LEVEL)
+        set(CPACK_PACKAGE_NAME "c-orm")
+        set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Automated Object Relational Mapping for C89")
+        set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+        set(CPACK_PACKAGE_CONTACT "Samuel Marks")
+        set(CPACK_GENERATOR "DEB;RPM")
+        set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6 (>= 2.14)")
+        set(CPACK_RPM_PACKAGE_REQUIRES "glibc >= 2.14")
+        include(CPack)
     endif()
 endif()
-
-install(TARGETS c-orm-cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-
-endif()
-install(TARGETS c-orm c-orm-async
-    EXPORT c-orm-targets
-    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-)
-install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-
-# pkg-config (.pc) generation
-set(PKG_CONFIG_FILE "${CMAKE_CURRENT_BINARY_DIR}/c-orm.pc")
-file(WRITE ${PKG_CONFIG_FILE} "prefix=${CMAKE_INSTALL_PREFIX}\n")
-file(APPEND ${PKG_CONFIG_FILE} "exec_prefix=\${prefix}\n")
-file(APPEND ${PKG_CONFIG_FILE} "libdir=\${exec_prefix}/${CMAKE_INSTALL_LIBDIR}\n")
-file(APPEND ${PKG_CONFIG_FILE} "includedir=\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}\n\n")
-file(APPEND ${PKG_CONFIG_FILE} "Name: c-orm\n")
-file(APPEND ${PKG_CONFIG_FILE} "Description: ${CPACK_PACKAGE_DESCRIPTION_SUMMARY}\n")
-file(APPEND ${PKG_CONFIG_FILE} "Version: ${CPACK_PACKAGE_VERSION}\n")
-file(APPEND ${PKG_CONFIG_FILE} "Libs: -L\${libdir} -lc-orm -lc-orm-async\n")
-file(APPEND ${PKG_CONFIG_FILE} "Cflags: -I\${includedir}\n")
-install(FILES ${PKG_CONFIG_FILE} DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
-
-# .deb, .rpm generators
-set(CPACK_GENERATOR "DEB;RPM")
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6 (>= 2.14)")
-set(CPACK_RPM_PACKAGE_REQUIRES "glibc >= 2.14")
-include(CPack)
-
-include(CheckCCompilerFlag)

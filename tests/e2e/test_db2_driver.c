@@ -280,6 +280,22 @@ SQLDb2_Prepare(c_orm_sqlhstmt_t StatementHandle, c_orm_sqlchar_t *StatementText,
 }
 
 /**
+ * @brief Mock Db2 SQLPrepareW.
+ * @param StatementHandle Statement handle.
+ * @param StatementText Wide SQL text.
+ * @param TextLength SQL code-unit length.
+ * @return SQLRETURN status.
+ */
+static c_orm_sqlreturn_t C_ORM_SQL_API SQLDb2_PrepareW(
+    c_orm_sqlhstmt_t StatementHandle, c_orm_sqlwchar_t *StatementText,
+    c_orm_sqlinteger_t TextLength) {
+  (void)StatementHandle;
+  (void)StatementText;
+  (void)TextLength;
+  return g_db2.fail_op ? C_ORM_SQL_ERROR : C_ORM_SQL_SUCCESS;
+}
+
+/**
  * @brief Mock Db2 SQLExecDirect.
  * @param StatementHandle Statement handle.
  * @param StatementText SQL text.
@@ -1468,6 +1484,20 @@ TEST test_db2_exhaustive_errors_and_oom(void) {
   ASSERT_NEQ(C_ORM_OK,
              c_orm_db2_lob_free_locator(db, C_ORM_SQL_C_BLOB_LOCATOR, 1U));
   g_db2.fail_op = NULL;
+
+  /* SQLPrepareW and no-prepare fallbacks in c_orm_db2_lob_free_locator */
+  api.SQLPrepare = NULL;
+  api.SQLPrepareW = SQLDb2_PrepareW;
+  ASSERT_EQ(C_ORM_OK,
+            c_orm_db2_lob_free_locator(db, C_ORM_SQL_C_BLOB_LOCATOR, 1U));
+  g_db2.fail_op = "PrepareW";
+  ASSERT_NEQ(C_ORM_OK,
+             c_orm_db2_lob_free_locator(db, C_ORM_SQL_C_BLOB_LOCATOR, 1U));
+  g_db2.fail_op = NULL;
+  api.SQLPrepareW = NULL;
+  ASSERT_EQ(C_ORM_ERROR_NOT_IMPLEMENTED,
+            c_orm_db2_lob_free_locator(db, C_ORM_SQL_C_BLOB_LOCATOR, 1U));
+  api.SQLPrepare = SQLDb2_Prepare;
 
 #ifdef C_ORM_TEST_ALLOCATOR
   c_orm_mock_string_builder_get_fail = 1;

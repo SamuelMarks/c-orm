@@ -350,6 +350,11 @@ C_ORM_EXPORT c_orm_error_t sql_table_free(struct sql_table_t *table) {
     }
     if (table->table_constraints)
       c_orm_system_free(table->table_constraints);
+    table->name = NULL;
+    table->columns = NULL;
+    table->n_columns = 0;
+    table->table_constraints = NULL;
+    table->n_table_constraints = 0;
   }
   return C_ORM_OK;
 }
@@ -375,6 +380,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_parser_set_fail(int count) {
   return C_ORM_OK;
 }
 
+static struct sql_token_t g_sql_eof_token = {SQL_TOKEN_EOF, NULL, 0};
+
 /**
  * @brief Peeks at the current non-whitespace token without advancing.
  * @param state Parser state.
@@ -391,8 +398,13 @@ static c_orm_error_t sql_parser_peek(struct SqlParserState *state,
   if (g_parser_fail_countdown > 0)
     g_parser_fail_countdown--;
   c = state->cursor;
-  while (state->list->tokens[c].kind == SQL_TOKEN_WHITESPACE) {
+  while (c < state->list->size &&
+         state->list->tokens[c].kind == SQL_TOKEN_WHITESPACE) {
     c++;
+  }
+  if (c >= state->list->size) {
+    *_out_val = &g_sql_eof_token;
+    return C_ORM_OK;
   }
   *_out_val = &state->list->tokens[c];
   return C_ORM_OK;

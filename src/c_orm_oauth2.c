@@ -5,6 +5,7 @@
 
 /* clang-format off */
 #include "c_orm_safe_crt.h"
+#include "c_orm_fs.h"
 #include "c_orm_oauth2.h"
 #include "c_orm_api.h"
 #include "c_orm_uuid.h"
@@ -18,11 +19,6 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <time.h>
-#if !defined(_MSC_VER) && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 /* clang-format on */
 
 #if defined(_MSC_VER)
@@ -120,9 +116,13 @@ static c_orm_error_t oauth2_token_strings_free(c_orm_oauth2_token_t *tok) {
   c_orm_system_free(tok->access_token);
   c_orm_system_free(tok->refresh_token);
   c_orm_system_free(tok->token_type);
+  c_orm_system_free(tok->user_id);
+  c_orm_system_free(tok->scopes);
   tok->access_token = NULL;
   tok->refresh_token = NULL;
   tok->token_type = NULL;
+  tok->user_id = NULL;
+  tok->scopes = NULL;
   return C_ORM_OK;
 }
 
@@ -218,11 +218,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_token_parse_json(
     return C_ORM_ERROR_VALIDATION;
   }
 
-  out_token->access_token = NULL;
-  out_token->refresh_token = NULL;
-  out_token->token_type = NULL;
-  out_token->expires_in = 0;
-  out_token->created_at = 0;
+  memset(out_token, 0, sizeof(*out_token));
 
   jrc = cdd_json_parse_string(json, &root_val);
   if (jrc != CDD_C_SUCCESS) {
@@ -1047,33 +1043,18 @@ C_ORM_EXPORT c_orm_error_t c_orm_store_token_secure_at(
     return rc;
   }
 
-  {
-    int open_ok;
-#if !defined(_WIN32) && !defined(_MSC_VER) && !defined(__EMSCRIPTEN__)
-    mode_t old_mask = umask(0177);
-    open_ok = (C_ORM_FOPEN(&f, file_path, "w") == C_ORM_OK);
-    umask(old_mask);
-    if (!open_ok) {
-      c_orm_system_free(encrypted_access);
-      c_orm_system_free(encrypted_refresh);
-      return C_ORM_ERROR_IO;
-    }
-    chmod(file_path, 0600);
-#else
-    open_ok = (C_ORM_FOPEN(&f, file_path, "w") == C_ORM_OK);
-    if (!open_ok) {
-      c_orm_system_free(encrypted_access);
-      c_orm_system_free(encrypted_refresh);
-      return C_ORM_ERROR_IO;
-    }
-#endif
-    fprintf(f, "%s\n%s\n", encrypted_access, encrypted_refresh);
-    fclose(f);
+  rc = C_ORM_FOPEN(&f, file_path, "w");
+  if (rc != C_ORM_OK) {
+    c_orm_system_free(encrypted_access);
+    c_orm_system_free(encrypted_refresh);
+    return C_ORM_ERROR_IO;
   }
+  fprintf(f, "%s\n%s\n", encrypted_access, encrypted_refresh);
+  fclose(f);
 
   c_orm_system_free(encrypted_access);
   c_orm_system_free(encrypted_refresh);
-  return C_ORM_OK;
+  return c_orm_fs_set_owner_only_permissions(file_path);
 }
 
 /**
@@ -1472,6 +1453,23 @@ static c_orm_error_t oauth2_client_strings_free(c_orm_oauth2_client_t *client) {
 }
 
 /**
+ * @brief Releases heap-allocated string fields on a
+ * `c_orm_oauth2_auth_code_t` and zeroes the struct.
+ * @param ac Auth code struct whose fields should be freed.
+ * @return C_ORM_OK.
+ */
+static c_orm_error_t
+oauth2_auth_code_strings_free(c_orm_oauth2_auth_code_t *ac) {
+  c_orm_system_free(ac->code);
+  c_orm_system_free(ac->client_id);
+  c_orm_system_free(ac->redirect_uri);
+  c_orm_system_free(ac->user_id);
+  c_orm_system_free(ac->scopes);
+  memset(ac, 0, sizeof(*ac));
+  return C_ORM_OK;
+}
+
+/**
  * @brief Verifies user credentials.
  * @param db The database connection.
  * @param username The username.
@@ -1499,6 +1497,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_user_verify_credentials(c_orm_db_t *db,
   rc = c_orm_find_one_by_string(db, &c_orm_user_meta, "username", username,
                                 &user);
   if (rc != C_ORM_OK) {
+    oauth2_user_strings_free(&user);
     if (rc == C_ORM_ERROR_NOT_FOUND) {
       LOG_DEBUG("c_orm_user_verify_credentials: user not found");
       return C_ORM_OK; /* No user found, but query succeeded */
@@ -1549,6 +1548,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_verify_client(c_orm_db_t *db,
   rc = c_orm_find_by_id_string(db, &c_orm_oauth2_client_meta, client_id,
                                &client);
   if (rc != C_ORM_OK) {
+    oauth2_client_strings_free(&client);
     if (rc == C_ORM_ERROR_NOT_FOUND) {
       LOG_DEBUG("c_orm_oauth2_verify_client: client not found");
       return C_ORM_OK;
@@ -1705,6 +1705,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_get_token(
   memset(out_token, 0, sizeof(*out_token));
   rc = c_orm_find_by_id_string(db, &c_orm_token_meta, access_token, out_token);
   if (rc != C_ORM_OK) {
+    oauth2_token_strings_free(out_token);
     return rc;
   }
 
@@ -1962,32 +1963,30 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_consume_auth_code(
 
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_oauth2_consume_auth_code: auth code not found");
-    rb_rc = c_orm_transaction_rollback(db);
-    if (rb_rc != C_ORM_OK)
-      return rb_rc;
-    return rc;
+    goto consume_err;
   }
 
   rc = c_orm_delete_by_id_string(db, &c_orm_auth_code_meta, code);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_oauth2_consume_auth_code: delete error");
-    rb_rc = c_orm_transaction_rollback(db);
-    if (rb_rc != C_ORM_OK)
-      return rb_rc;
-    return rc;
+    goto consume_err;
   }
 
   rc = c_orm_transaction_commit(db);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_oauth2_consume_auth_code: commit failed");
-    rb_rc = c_orm_transaction_rollback(db);
-    if (rb_rc != C_ORM_OK)
-      return rb_rc;
-    return rc;
+    goto consume_err;
   }
 
   LOG_DEBUG("c_orm_oauth2_consume_auth_code: exiting");
   return C_ORM_OK;
+
+consume_err:
+  oauth2_auth_code_strings_free(out_auth_code);
+  rb_rc = c_orm_transaction_rollback(db);
+  if (rb_rc != C_ORM_OK)
+    return rb_rc;
+  return rc;
 }
 
 /**

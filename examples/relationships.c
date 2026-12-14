@@ -6,6 +6,7 @@
 
 /* clang-format off */
 #include "c_orm_api.h"
+#include "c_orm_fs.h"
 #include "c_orm_struct.h"
 #include "c_orm_sqlite.h"
 #include <stdio.h>
@@ -69,10 +70,11 @@ C_ORM_STRUCT_WITH_RELATIONS(User, USER_FIELDS, USER_RELS)
  * `c_orm_free_relations`.
  * @param meta Non-NULL table metadata.
  * @param obj Non-NULL struct instance.
- * @return Status code cast to int.
+ * @return C_ORM_OK on success, or error code.
  */
-static int rel_calc_free_relations(const c_orm_table_meta_t *meta, void *obj) {
-  return (int)c_orm_free_relations(meta, obj);
+static c_orm_error_t rel_relations_cleanup_free(const c_orm_table_meta_t *meta,
+                                                void *obj) {
+  return c_orm_free_relations(meta, obj);
 }
 
 /**
@@ -208,15 +210,18 @@ c_orm_error_t run_relationships_ops(c_orm_db_t *db, const char *rel_name,
 
   rc = c_orm_find_with_relations_int32(db, &user_m, new_user.id, paths, 2,
                                        &fetched);
-  if (rc != C_ORM_OK)
+  if (rc != C_ORM_OK) {
+    c_orm_system_free(fetched.username);
+    rel_relations_cleanup_free(&user_m, &fetched);
     return rc;
+  }
 
   printf("Found User: %s (ID: %d)\n", fetched.username, fetched.id);
   printf("  -> Roles loaded: %d\n", (int)fetched.roles.data.length);
   printf("     First Role ID: %d\n", fetched.roles.data.data[0].id);
 
   c_orm_system_free(fetched.username);
-  (i = rel_calc_free_relations(&user_m, &fetched));
+  rel_relations_cleanup_free(&user_m, &fetched);
 
   printf("Demonstrating Cascade Delete (Cleans User, Posts, and Join Table "
          "rows)...\n");
@@ -277,10 +282,10 @@ int main(void) {
   _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
 #endif
 
-  remove("rel_err_example.db");
+  failed |= (c_orm_fs_remove("rel_err_example.db", NULL) != C_ORM_OK);
   failed |= (run_relationships_example("rel_err_example.db") != C_ORM_OK);
   failed |= (run_relationships_example("rel_err_example.db") == C_ORM_OK);
-  remove("rel_err_example.db");
+  failed |= (c_orm_fs_remove("rel_err_example.db", NULL) != C_ORM_OK);
 
   failed |= (run_relationships_example(":memory:") != C_ORM_OK);
   failed |= (run_relationships_example(NULL) == C_ORM_OK);

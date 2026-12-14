@@ -7,6 +7,7 @@
 /* clang-format off */
 #include "c_orm_odbc_abi.h"
 #include "c_orm_ebcdic.h"
+#include "c_orm_fs.h"
 #include "c_orm_log.h"
 #include "c_orm_safe_crt.h"
 #include <stddef.h>
@@ -18,7 +19,8 @@
 #if !defined(C_ORM_NO_THREADS) && defined(_MSC_VER)
 #include <intrin.h>
 #endif
-#elif !defined(__EMSCRIPTEN__)
+#elif !defined(__EMSCRIPTEN__) && !defined(__DOS__) && !defined(MSDOS) &&      \
+    !defined(_DOS)
 #include <dlfcn.h>
 #endif
 /* clang-format on */
@@ -566,15 +568,6 @@ static pthread_mutex_t g_odbc_loader_mutex = PTHREAD_MUTEX_INITIALIZER;
 static c_orm_odbc_dlopen_fn g_test_dlopen_fn = NULL;
 static c_orm_odbc_sym_fn g_test_dlsym_fn = NULL;
 static c_orm_odbc_dlclose_fn g_test_dlclose_fn = NULL;
-
-C_ORM_EXPORT c_orm_error_t c_orm_odbc_set_test_dl_hooks(
-    c_orm_odbc_dlopen_fn open_fn, c_orm_odbc_sym_fn sym_fn,
-    c_orm_odbc_dlclose_fn close_fn) {
-  g_test_dlopen_fn = open_fn;
-  g_test_dlsym_fn = sym_fn;
-  g_test_dlclose_fn = close_fn;
-  return C_ORM_OK;
-}
 #endif /* C_ORM_TEST_ALLOCATOR */
 
 #if !defined(C_ORM_NO_THREADS) && !defined(__EMSCRIPTEN__)
@@ -619,6 +612,20 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_set_test_dl_hooks(
   } while (0)
 #endif
 
+#ifdef C_ORM_TEST_ALLOCATOR
+C_ORM_EXPORT
+c_orm_error_t c_orm_odbc_set_test_dl_hooks(c_orm_odbc_dlopen_fn open_fn,
+                                           c_orm_odbc_sym_fn sym_fn,
+                                           c_orm_odbc_dlclose_fn close_fn) {
+  LOADER_LOCK();
+  g_test_dlopen_fn = open_fn;
+  g_test_dlsym_fn = sym_fn;
+  g_test_dlclose_fn = close_fn;
+  LOADER_UNLOCK();
+  return C_ORM_OK;
+}
+#endif /* C_ORM_TEST_ALLOCATOR */
+
 /**
  * @brief Dynamically opens a shared library by UTF-8 path without <windows.h>.
  * @param path Null-terminated UTF-8 library path or soname.
@@ -630,7 +637,11 @@ static c_orm_error_t os_open_library(const char *path, void **out_handle) {
   *out_handle = NULL;
 #ifdef C_ORM_TEST_ALLOCATOR
   if (g_test_dlopen_fn) {
-    return g_test_dlopen_fn(path, out_handle);
+    c_orm_error_t trc = g_test_dlopen_fn(path, out_handle);
+    if (trc == C_ORM_OK && !*out_handle) {
+      return C_ORM_ERROR_DRIVER_LOAD;
+    }
+    return trc;
   }
 #endif
 #if defined(_WIN32)
@@ -648,7 +659,8 @@ static c_orm_error_t os_open_library(const char *path, void **out_handle) {
 #else
   h = LoadLibraryA(path);
 #endif
-#elif !defined(__EMSCRIPTEN__)
+#elif !defined(__EMSCRIPTEN__) && !defined(__DOS__) && !defined(MSDOS) &&      \
+    !defined(_DOS)
   h = dlopen(path, RTLD_LAZY);
 #else
   if (!path) {
@@ -678,7 +690,8 @@ static c_orm_error_t os_lookup_symbol(void *handle, const char *symbol_name,
 #endif
 #if defined(_WIN32)
   *out_fn = GetProcAddress(handle, symbol_name);
-#elif !defined(__EMSCRIPTEN__)
+#elif !defined(__EMSCRIPTEN__) && !defined(__DOS__) && !defined(MSDOS) &&      \
+    !defined(_DOS)
   *out_fn = dlsym(handle, symbol_name);
 #else
   if (!handle || !symbol_name) {
@@ -703,8 +716,11 @@ static c_orm_error_t os_close_library(void *handle) {
 #endif
 #if defined(_WIN32)
   FreeLibrary(handle);
-#elif !defined(__EMSCRIPTEN__)
+#elif !defined(__EMSCRIPTEN__) && !defined(__DOS__) && !defined(MSDOS) &&      \
+    !defined(_DOS)
   dlclose(handle);
+#else
+  (void)handle;
 #endif
   return C_ORM_OK;
 }
@@ -801,15 +817,21 @@ static c_orm_error_t loader_lib_cleanup_free(void *h) {
  * @param buf Destination buffer.
  * @param cap Buffer capacity in bytes.
  * @param name Environment variable name.
- * @return 1 if present and non-empty, 0 otherwise.
+ * @param out_has Output flag set to 1 if present and non-empty, 0 otherwise.
+ * @return C_ORM_OK on success, or Safe CRT error code on overflow/fault.
  */
-static int loader_calc_getenv_opt(char *buf, size_t cap, const char *name) {
+static c_orm_error_t loader_getenv_opt(char *buf, size_t cap, const char *name,
+                                       int *out_has) {
+  c_orm_error_t rc;
   buf[0] = '\0';
-  if (C_ORM_GETENV(buf, cap, name) != C_ORM_OK) {
+  *out_has = 0;
+  rc = C_ORM_GETENV(buf, cap, name);
+  if (rc != C_ORM_OK) {
     buf[0] = '\0';
-    return 0;
+    return rc;
   }
-  return (buf[0] != '\0') ? 1 : 0;
+  *out_has = (buf[0] != '\0') ? 1 : 0;
+  return C_ORM_OK;
 }
 
 /**
@@ -836,19 +858,6 @@ static c_orm_error_t try_load_candidate(const char *candidate,
   }
   *out_handle = h;
   return C_ORM_OK;
-}
-
-/**
- * @brief Probes a single library candidate and returns 1 on successful load.
- * @param candidate Library filename or path.
- * @param out_handle Output handle pointer on success.
- * @param out_api Output populated API dispatch table.
- * @return 1 if loaded and populated, 0 otherwise.
- */
-static int loader_calc_try_candidate(const char *candidate, void **out_handle,
-                                     c_orm_odbc_api_t *out_api) {
-  return (try_load_candidate(candidate, out_handle, out_api) == C_ORM_OK) ? 1
-                                                                          : 0;
 }
 
 C_ORM_EXPORT c_orm_error_t
@@ -893,8 +902,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_reset_loader(void) {
 
 C_ORM_EXPORT c_orm_error_t
 c_orm_odbc_load_driver_manager(const c_orm_odbc_api_t **out_api) {
+#if !defined(C_ORM_LINK_ODBC)
   c_orm_error_t rc;
   char env_lib[512];
+  int has_env = 0;
   size_t i;
   static const char *const candidates[] = {
 #if defined(_WIN32)
@@ -914,6 +925,7 @@ c_orm_odbc_load_driver_manager(const c_orm_odbc_api_t **out_api) {
       "libiodbc.so.2",
 #endif
       NULL};
+#endif
 
   if (!out_api) {
     return C_ORM_ERROR_NULL_POINTER;
@@ -974,9 +986,13 @@ c_orm_odbc_load_driver_manager(const c_orm_odbc_api_t **out_api) {
   *out_api = &g_odbc_dyn_api;
   LOADER_UNLOCK();
   return C_ORM_OK;
-#endif
-
-  if (loader_calc_getenv_opt(env_lib, sizeof(env_lib), "C_ORM_ODBC_LIB")) {
+#else
+  rc = loader_getenv_opt(env_lib, sizeof(env_lib), "C_ORM_ODBC_LIB", &has_env);
+  if (rc != C_ORM_OK) {
+    LOADER_UNLOCK();
+    return rc;
+  }
+  if (has_env) {
     rc = try_load_candidate(env_lib, &g_odbc_lib_handle, &g_odbc_dyn_api);
     if (rc != C_ORM_OK) {
       LOADER_UNLOCK();
@@ -989,8 +1005,8 @@ c_orm_odbc_load_driver_manager(const c_orm_odbc_api_t **out_api) {
   }
 
   for (i = 0; candidates[i] != NULL; i++) {
-    if (loader_calc_try_candidate(candidates[i], &g_odbc_lib_handle,
-                                  &g_odbc_dyn_api)) {
+    rc = try_load_candidate(candidates[i], &g_odbc_lib_handle, &g_odbc_dyn_api);
+    if (rc == C_ORM_OK) {
       g_odbc_dyn_loaded = 1;
       *out_api = &g_odbc_dyn_api;
       LOADER_UNLOCK();
@@ -1000,6 +1016,7 @@ c_orm_odbc_load_driver_manager(const c_orm_odbc_api_t **out_api) {
 
   LOADER_UNLOCK();
   return C_ORM_ERROR_DRIVER_LOAD;
+#endif
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_db2_load_cli(const c_orm_odbc_api_t **out_api,
@@ -1007,7 +1024,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_load_cli(const c_orm_odbc_api_t **out_api,
   c_orm_error_t rc;
   char env_lib[512];
   char db2_home[512];
-  char home_candidate[1024];
+  char *home_candidate = NULL;
+  int has_env = 0;
   size_t i;
   static const char *const db2_candidates[] = {
 #if defined(_WIN32)
@@ -1047,7 +1065,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_load_cli(const c_orm_odbc_api_t **out_api,
     return C_ORM_OK;
   }
 
-  if (loader_calc_getenv_opt(env_lib, sizeof(env_lib), "C_ORM_DB2_LIB")) {
+  rc = loader_getenv_opt(env_lib, sizeof(env_lib), "C_ORM_DB2_LIB", &has_env);
+  if (rc != C_ORM_OK) {
+    LOADER_UNLOCK();
+    return rc;
+  }
+  if (has_env) {
     rc = try_load_candidate(env_lib, &g_db2_lib_handle, &g_db2_dyn_api);
     if (rc != C_ORM_OK) {
       LOADER_UNLOCK();
@@ -1062,23 +1085,26 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_load_cli(const c_orm_odbc_api_t **out_api,
     return C_ORM_OK;
   }
 
-  if (loader_calc_getenv_opt(db2_home, sizeof(db2_home), "IBM_DB_HOME")) {
+  rc = loader_getenv_opt(db2_home, sizeof(db2_home), "IBM_DB_HOME", &has_env);
+  if (rc != C_ORM_OK) {
+    LOADER_UNLOCK();
+    return rc;
+  }
+  if (has_env) {
 #if defined(_WIN32)
-    rc = C_ORM_SPRINTF(home_candidate, sizeof(home_candidate),
-                       "%s/bin/db2cli64.dll", db2_home);
+    rc = c_orm_fs_join_path(db2_home, "bin/db2cli64.dll", &home_candidate);
 #elif defined(__APPLE__)
-    rc = C_ORM_SPRINTF(home_candidate, sizeof(home_candidate),
-                       "%s/lib/libdb2.dylib", db2_home);
+    rc = c_orm_fs_join_path(db2_home, "lib/libdb2.dylib", &home_candidate);
 #else
-    rc = C_ORM_SPRINTF(home_candidate, sizeof(home_candidate),
-                       "%s/lib64/libdb2.so", db2_home);
+    rc = c_orm_fs_join_path(db2_home, "lib64/libdb2.so", &home_candidate);
 #endif
     if (rc != C_ORM_OK) {
       LOADER_UNLOCK();
       return rc;
     }
-    if (loader_calc_try_candidate(home_candidate, &g_db2_lib_handle,
-                                  &g_db2_dyn_api)) {
+    rc = try_load_candidate(home_candidate, &g_db2_lib_handle, &g_db2_dyn_api);
+    c_orm_system_free(home_candidate);
+    if (rc == C_ORM_OK) {
       g_db2_dyn_loaded = 1;
       *out_api = &g_db2_dyn_api;
       if (out_is_direct_db2_cli) {
@@ -1090,8 +1116,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_load_cli(const c_orm_odbc_api_t **out_api,
   }
 
   for (i = 0; db2_candidates[i] != NULL; i++) {
-    if (loader_calc_try_candidate(db2_candidates[i], &g_db2_lib_handle,
-                                  &g_db2_dyn_api)) {
+    rc = try_load_candidate(db2_candidates[i], &g_db2_lib_handle,
+                            &g_db2_dyn_api);
+    if (rc == C_ORM_OK) {
       g_db2_dyn_loaded = 1;
       *out_api = &g_db2_dyn_api;
       if (out_is_direct_db2_cli) {

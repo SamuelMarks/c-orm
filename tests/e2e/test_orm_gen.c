@@ -13,21 +13,12 @@ extern "C" {
 #include <greatest.h>
 #include "test_assert_zero_branch.h"
 #include "openapi/parse/openapi.h"
+#include "c_orm_fs.h"
 #include "orm_gen.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(_WIN32) || defined(_MSC_VER)
-#include <direct.h>
-#define TEST_MKDIR(p) _mkdir(p)
-#define TEST_RMDIR(p) _rmdir(p)
-#else
-#include <sys/stat.h>
-#include <unistd.h>
-#define TEST_MKDIR(p) mkdir(p, 0777)
-#define TEST_RMDIR(p) rmdir(p)
-#endif
 /* clang-format on */
 
 /** @brief Counter decremented before triggering test malloc failure. */
@@ -86,7 +77,7 @@ TEST test_orm_gen_basic(void) {
   memset(&config, 0, sizeof(config));
   memset(&sf, 0, sizeof(sf));
 
-  fields = calloc(21, sizeof(struct StructField));
+  fields = calloc(22, sizeof(struct StructField));
 
   config.filename_base = "test_gen";
 
@@ -98,7 +89,7 @@ TEST test_orm_gen_basic(void) {
   spec.defined_schema_names[3] = NULL;
 
   spec.defined_schemas = calloc(4, sizeof(struct StructFields));
-  spec.defined_schemas[0].size = 21;
+  spec.defined_schemas[0].size = 22;
   spec.defined_schemas[0].fields = fields;
 
   no_pk_fields = calloc(2, sizeof(struct StructField));
@@ -230,6 +221,10 @@ TEST test_orm_gen_basic(void) {
   C_ORM_STRNCPY(fields[20].type, sizeof(fields[20].type), "string", 31);
   fields[20].schema_extra_json = c_mut_s8;
 
+  C_ORM_STRNCPY(fields[21].name, sizeof(fields[21].name), "nested_nopk", 63);
+  C_ORM_STRNCPY(fields[21].type, sizeof(fields[21].type), "object", 31);
+  C_ORM_STRNCPY(fields[21].ref, sizeof(fields[21].ref), c_mut_s1, 63);
+
   ASSERT_EQ(C_ORM_ERROR_VALIDATION, openapi_orm_generate(NULL, &config));
   ASSERT_EQ(C_ORM_ERROR_VALIDATION, openapi_orm_generate(&spec, NULL));
   config.filename_base = NULL;
@@ -268,6 +263,9 @@ TEST test_orm_gen_basic(void) {
   ASSERT_EQ(C_ORM_ERROR_MEMORY, openapi_orm_generate(&spec, &config));
 
   oom_countdown = 1;
+  ASSERT_EQ(C_ORM_ERROR_MEMORY, openapi_orm_generate(&spec, &config));
+
+  oom_countdown = 2;
   ASSERT_EQ(C_ORM_OK, openapi_orm_generate(&spec, &config));
 
   oom_countdown = -1;
@@ -279,21 +277,21 @@ TEST test_orm_gen_basic(void) {
   ASSERT_EQ(0, openapi_orm_generate(&spec, &config));
 
 #ifndef __EMSCRIPTEN__
-  TEST_MKDIR("test_conflict_c.c");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_conflict_c.c"));
   config.model_header = "test_conflict_c.h";
   config.filename_base = "test_gen";
   ASSERT_EQ_FMT(C_ORM_ERROR_UNKNOWN, openapi_orm_generate(&spec, &config),
                 "%d");
-  TEST_RMDIR("test_conflict_c.c");
-  remove("test_conflict_c.h");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_conflict_c.c", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_conflict_c.h", NULL));
 
-  TEST_MKDIR("test_conflict_h.h");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_conflict_h.h"));
   config.model_header = "test_conflict_h.h";
   config.filename_base = "test_gen";
   ASSERT_EQ_FMT(C_ORM_ERROR_UNKNOWN, openapi_orm_generate(&spec, &config),
                 "%d");
-  TEST_RMDIR("test_conflict_h.h");
-  remove("test_conflict_h.c");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_conflict_h.h", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_conflict_h.c", NULL));
 #endif
 
   config.model_header = "test_gen_models.h";
@@ -317,11 +315,11 @@ TEST test_orm_gen_basic(void) {
   }
 #endif
 
-  remove("test_gen_models.h");
-  remove("test_gen_models.c");
-  remove("test_test_gen_models.c");
-  remove("valid.h");
-  remove("valid.c");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_gen_models.h", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_gen_models.c", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_test_gen_models.c", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("valid.h", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("valid.c", NULL));
 
   free(fields);
   free(no_pk_fields);

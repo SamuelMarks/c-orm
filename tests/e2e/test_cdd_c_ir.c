@@ -171,9 +171,24 @@ TEST test_cdd_c_ir_parse_sql_failure(void) {
   rc = parse_sql_into_ir("select * from not_create_table;", &ir);
   ASSERT_EQ(C_ORM_OK, rc);
 
-  /* parser failure */
-  rc = parse_sql_into_ir("CREATE TABLE x (id);", &ir);
-  ASSERT(rc != C_ORM_OK);
+  /* parser failure (both empty IR and pre-populated IR with multi-statement
+   * rollback) */
+  ASSERT_EQ(C_ORM_OK, cdd_c_ir_free(&ir));
+  ASSERT_EQ(C_ORM_OK, cdd_c_ir_init(&ir));
+  rc = parse_sql_into_ir(
+      "CREATE TABLE t1 (id INT); SELECT id FROM t1; CREATE TABLE x (id);", &ir);
+  ASSERT_NEQ(C_ORM_OK, rc);
+  ASSERT_EQ(0U, ir.n_tables);
+  ASSERT_EQ(0U, ir.n_projections);
+
+  ASSERT_EQ(
+      C_ORM_OK,
+      parse_sql_into_ir("CREATE TABLE pre (id INT); SELECT id FROM pre;", &ir));
+  rc = parse_sql_into_ir(
+      "CREATE TABLE t2 (id INT); SELECT id FROM t2; CREATE TABLE x (id);", &ir);
+  ASSERT_NEQ(C_ORM_OK, rc);
+  ASSERT_EQ(1U, ir.n_tables);
+  ASSERT_EQ(2U, ir.n_projections);
 
   rc = cdd_c_ir_free(&ir);
   ASSERT_EQ(C_ORM_OK, rc);

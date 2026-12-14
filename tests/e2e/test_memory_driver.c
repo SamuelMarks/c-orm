@@ -352,6 +352,13 @@ TEST test_memory_edge_cases(void) {
 
   vt->get_last_error(db, &msg);
   ASSERT_STR_EQ("", msg);
+  {
+    c_orm_db_t empty_db;
+    memset(&empty_db, 0, sizeof(empty_db));
+    ASSERT_EQ(C_ORM_ERROR_UNKNOWN, vt->get_last_error(NULL, &msg));
+    ASSERT_EQ(C_ORM_ERROR_UNKNOWN, vt->get_last_error(&empty_db, &msg));
+    ASSERT_EQ(C_ORM_ERROR_UNKNOWN, vt->get_last_error(db, NULL));
+  }
 
   err = vt->finalize(q);
   ASSERT_EQ(C_ORM_OK, err);
@@ -1187,6 +1194,68 @@ TEST test_memory_exhaustive_coverage(void) {
   mem_free_fail_mask = 0;
 
   /* Finalize free failure sweep across multiple bound_params, result_rows, q */
+  {
+    c_orm_query_t *rq = NULL;
+    /* bind_string OOM after cell allocation */
+    ASSERT_EQ(C_ORM_OK, vt->prepare(db, "SELECT 1", &rq));
+    oom_countdown = 1;
+    ASSERT_EQ(C_ORM_ERROR_MEMORY, vt->bind_string(rq, 1, "oom_str"));
+    oom_countdown = -1;
+    ASSERT_EQ(C_ORM_OK, vt->finalize(rq));
+
+    /* find_or_create_table is_new == 1 & is_new == 0 Safe CRT C_ORM_STRCPY
+     * failures */
+    ASSERT_EQ(C_ORM_OK,
+              vt->prepare(db, "INSERT INTO new_crt_tbl (id) VALUES (?)", &rq));
+    c_orm_mock_safe_crt_countdown = 0;
+    ASSERT_NEQ(C_ORM_OK, vt->step(rq, &has_row));
+    c_orm_mock_safe_crt_countdown = -1;
+    ASSERT_EQ(C_ORM_OK, vt->finalize(rq));
+
+    ASSERT_EQ(C_ORM_OK,
+              vt->prepare(db, "INSERT INTO pre_crt_tbl VALUES (?)", &rq));
+    ASSERT_EQ(C_ORM_OK, vt->bind_int32(rq, 1, 1));
+    ASSERT_EQ(C_ORM_OK, vt->step(rq, &has_row));
+    ASSERT_EQ(C_ORM_OK, vt->finalize(rq));
+    ASSERT_EQ(C_ORM_OK,
+              vt->prepare(db, "INSERT INTO pre_crt_tbl (id) VALUES (?)", &rq));
+    c_orm_mock_safe_crt_countdown = 0;
+    ASSERT_NEQ(C_ORM_OK, vt->step(rq, &has_row));
+    c_orm_mock_safe_crt_countdown = -1;
+    ASSERT_EQ(C_ORM_OK, vt->finalize(rq));
+
+    /* Multi-column DELETE with all frees failing */
+    ASSERT_EQ(C_ORM_OK,
+              vt->prepare(db, "INSERT INTO del2 (id, s) VALUES (?, ?)", &rq));
+    ASSERT_EQ(C_ORM_OK, vt->bind_int32(rq, 1, 1));
+    ASSERT_EQ(C_ORM_OK, vt->bind_string(rq, 2, "a"));
+    ASSERT_EQ(C_ORM_OK, vt->step(rq, &has_row));
+    ASSERT_EQ(C_ORM_OK, vt->finalize(rq));
+    ASSERT_EQ(C_ORM_OK, vt->prepare(db, "DELETE FROM del2 WHERE id = 1", &rq));
+    mem_free_call_idx = 0;
+    mem_free_fail_mask = 0xFFu;
+    ASSERT_EQ(C_ORM_ERROR_MEMORY, vt->step(rq, &has_row));
+    mem_free_fail_mask = 0;
+    ASSERT_EQ(C_ORM_OK, vt->finalize(rq));
+
+    /* mem_reset with bound params & result_rows under normal & failing frees */
+    for (k = 0; k < 4; k++) {
+      c_orm_error_t rrc;
+      ASSERT_EQ(
+          C_ORM_OK,
+          vt->prepare(db, "SELECT * FROM fin WHERE id >= ? ORDER BY id", &rq));
+      ASSERT_EQ(C_ORM_OK, vt->bind_int32(rq, 1, 1));
+      ASSERT_EQ(C_ORM_OK, vt->bind_string(rq, 2, "extra"));
+      ASSERT_EQ(C_ORM_OK, vt->step(rq, &has_row));
+      mem_free_call_idx = 0;
+      mem_free_fail_mask =
+          (k == 0) ? 0u : ((k == 1) ? 1u : ((k == 2) ? 64u : 0xFFu));
+      rrc = vt->reset(rq);
+      ASSERT_EQ((k == 0) ? C_ORM_OK : C_ORM_ERROR_MEMORY, rrc);
+      mem_free_fail_mask = 0;
+      ASSERT_EQ(C_ORM_OK, vt->finalize(rq));
+    }
+  }
   ASSERT_EQ(C_ORM_OK, vt->bind_string(q, 1, "p1"));
   ASSERT_EQ(C_ORM_OK, vt->bind_blob(q, 2, "xyz", 3));
   mem_free_call_idx = 0;

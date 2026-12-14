@@ -15,6 +15,7 @@
 #include "c_orm_decimal.h"
 #include "c_orm_ebcdic.h"
 #include "c_orm_odbc.h"
+#include "c_orm_fs.h"
 #include "c_orm_odbc_abi.h"
 #include "c_orm_safe_crt.h"
 #include "c_orm_sqlite.h"
@@ -1987,6 +1988,10 @@ static c_orm_error_t test_dlopen_hook(const char *path, void **out_handle) {
     *out_handle = &g_fake_lib;
     return C_ORM_OK;
   }
+  if (g_dl_mode == 4) {
+    /* Return C_ORM_OK with NULL *out_handle */
+    return C_ORM_OK;
+  }
   return C_ORM_ERROR_DRIVER_LOAD;
 }
 
@@ -2099,8 +2104,10 @@ TEST test_odbc_loader_exhaustive(void) {
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_load_driver_manager(&loaded));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_reset_loader());
 
-  /* 3. Default ODBC candidates all fail */
+  /* 3. Default ODBC candidates all fail (both error and OK-with-NULL-handle) */
   g_dl_mode = 0;
+  ASSERT_EQ(C_ORM_ERROR_DRIVER_LOAD, c_orm_odbc_load_driver_manager(&loaded));
+  g_dl_mode = 4;
   ASSERT_EQ(C_ORM_ERROR_DRIVER_LOAD, c_orm_odbc_load_driver_manager(&loaded));
 
   /* 4. C_ORM_DB2_LIB fail & success (both NULL & non-NULL out_is_direct) +
@@ -2132,8 +2139,23 @@ TEST test_odbc_loader_exhaustive(void) {
   ASSERT_EQ(C_ORM_OK, c_orm_db2_load_cli(&loaded, NULL));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_reset_loader());
 
-  c_orm_mock_safe_crt_countdown = 1; /* 0=GETENV(DB2_LIB)? No: SPRINTF! */
-  /* Sweep countdown 0..4 so C_ORM_SPRINTF failure in IBM_DB_HOME is hit */
+  /* Sweep countdown 0..4 so C_ORM_GETENV + c_orm_fs_join_path failure in
+   * C_ORM_ODBC_LIB, C_ORM_DB2_LIB, and IBM_DB_HOME are hit */
+  set_test_env("C_ORM_ODBC_LIB", "/opt/mock_odbc.so");
+  c_orm_mock_safe_crt_countdown = 0;
+  ASSERT_NEQ(C_ORM_OK, c_orm_odbc_load_driver_manager(&loaded));
+  c_orm_mock_safe_crt_countdown = -1;
+  set_test_env("C_ORM_ODBC_LIB", "");
+
+  set_test_env("C_ORM_DB2_LIB", "/opt/mock_db2.so");
+  c_orm_mock_safe_crt_countdown = 0;
+  ASSERT_NEQ(C_ORM_OK, c_orm_db2_load_cli(&loaded, &is_direct));
+  c_orm_mock_safe_crt_countdown = -1;
+  set_test_env("C_ORM_DB2_LIB", "");
+#if !defined(_WIN32)
+  ASSERT_EQ(0, unsetenv("C_ORM_DB2_LIB"));
+#endif
+
   for (idx = 0; idx < 4; idx++) {
     g_dl_mode = 0;
     c_orm_mock_safe_crt_countdown = idx;
@@ -2141,6 +2163,10 @@ TEST test_odbc_loader_exhaustive(void) {
     c_orm_mock_safe_crt_countdown = -1;
     c_orm_odbc_reset_loader();
   }
+  c_orm_mock_cfs_fail = 1;
+  ASSERT_EQ(C_ORM_ERROR_MEMORY, c_orm_db2_load_cli(&loaded, &is_direct));
+  c_orm_mock_cfs_fail = 0;
+  ASSERT_EQ(C_ORM_OK, c_orm_odbc_reset_loader());
 
   set_test_env("IBM_DB_HOME", "/opt/IBM_HOME_BAD");
   g_dl_mode = 3; /* IBM_DB_HOME fails, db2_candidates succeeds */
@@ -2452,7 +2478,7 @@ TEST test_odbc_exhaustive_branches_and_oom(void) {
   ASSERT_EQ(C_ORM_OK, vt->disconnect(NULL));
   {
     c_orm_db_t *fake_db = NULL;
-    int bad_magic = 42;
+    unsigned long bad_magic = 42UL;
     ASSERT_EQ(C_ORM_OK,
               c_orm_system_calloc(1, sizeof(c_orm_db_t), (void **)&fake_db));
     ASSERT_EQ(C_ORM_ERROR_VALIDATION,
@@ -3332,6 +3358,57 @@ TEST test_odbc_exhaustive_branches_and_oom(void) {
           break;
         }
         ASSERT(step_i < 40);
+      }
+
+      /* Wide batch prepare OOM, invalid UTF-8, fallback to SQLPrepareW, and
+       * missing SQLPrepare/SQLPrepareW in both prepare and execute_batch */
+      {
+        c_orm_db_t *ac0_db = NULL;
+        c_orm_query_t *tmp_q = NULL;
+        c_orm_sqlreturn_t(C_ORM_SQL_API * saved_prep)(
+            c_orm_sqlhstmt_t, c_orm_sqlchar_t *, c_orm_sqlinteger_t) =
+            mock_api.SQLPrepare;
+        c_orm_sqlreturn_t(C_ORM_SQL_API * saved_prepw)(
+            c_orm_sqlhstmt_t, c_orm_sqlwchar_t *, c_orm_sqlinteger_t) =
+            mock_api.SQLPrepareW;
+
+        /* ANSI bind_string OOM after slot allocation */
+        ASSERT_EQ(C_ORM_OK, vt->prepare(db, "SELECT ?", &tmp_q));
+        g_oom_countdown = 2;
+        ASSERT_EQ(C_ORM_ERROR_MEMORY, vt->bind_string(tmp_q, 1, "ansi_oom"));
+        g_oom_countdown = -1;
+        ASSERT_EQ(C_ORM_OK, vt->finalize(tmp_q));
+
+        /* Disconnect with base_autocommit == 0 and in_tx == 0 */
+        ASSERT_EQ(C_ORM_OK, c_orm_odbc_connect_raw(&mock_api, "DSN=ac0", "odbc",
+                                                   NULL, 0, 0, 0, &ac0_db));
+        ASSERT_EQ(C_ORM_OK, vt->disconnect(ac0_db));
+
+        /* !SQLPrepare && SQLPrepareW fallback in execute_batch + OOM + UTF-8 */
+        mock_api.SQLPrepare = NULL;
+        for (step_i = 0;; step_i++) {
+          g_oom_countdown = step_i;
+          if (c_orm_odbc_execute_batch(db, "INSERT INTO x VALUES (?,?,?,?,?)",
+                                       2, 5, b_types, b_arrs,
+                                       NULL) == C_ORM_OK) {
+            g_oom_countdown = -1;
+            break;
+          }
+          ASSERT(step_i < 40);
+        }
+        ASSERT_EQ(
+            C_ORM_ERROR_CODEPAGE,
+            c_orm_odbc_execute_batch(db, "\xFF", 2, 5, b_types, b_arrs, NULL));
+
+        /* Neither SQLPrepare nor SQLPrepareW available */
+        mock_api.SQLPrepareW = NULL;
+        ASSERT_EQ(C_ORM_ERROR_DRIVER_LOAD, vt->prepare(db, "SELECT 1", &tmp_q));
+        ASSERT_EQ(C_ORM_ERROR_DRIVER_LOAD,
+                  c_orm_odbc_execute_batch(db, "SELECT 1", 2, 5, b_types,
+                                           b_arrs, NULL));
+
+        mock_api.SQLPrepare = saved_prep;
+        mock_api.SQLPrepareW = saved_prepw;
       }
     }
     /* OOM on streaming mode 2 + mode 7 wide stream + wide connect/prepare */

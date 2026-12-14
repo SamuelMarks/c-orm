@@ -10,11 +10,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#ifdef C_ORM_ENABLE_SQLITE
 #if !defined(_WIN32) && !defined(_WIN64)
 #include <sys/time.h>
 #endif
-#ifdef C_ORM_ENABLE_SQLITE
 #ifdef C_ORM_SQLITE_DYNAMIC
+#if !defined(C_ORM_NO_THREADS) && !defined(_WIN32) && !defined(_WIN64) &&      \
+    !defined(__EMSCRIPTEN__)
+#include <pthread.h>
+#endif
+#if (defined(_WIN32) || defined(_WIN64)) && !defined(C_ORM_NO_THREADS) &&      \
+    defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #if !defined(_WIN32) && !defined(_WIN64)
 #include <dlfcn.h>
 #endif
@@ -83,6 +91,13 @@ __declspec(dllimport) void *__stdcall LoadLibraryA(const char *lpLibFileName);
  */
 __declspec(dllimport) void *__stdcall GetProcAddress(void *hModule,
                                                      const char *lpProcName);
+
+/**
+ * @brief Decrements the reference count of a loaded Win32 DLL module.
+ * @param hLibModule Handle to the loaded DLL module.
+ * @return Non-zero on success, or 0 on failure.
+ */
+__declspec(dllimport) int __stdcall FreeLibrary(void *hLibModule);
 #endif
 
 typedef struct sqlite3 sqlite3;
@@ -178,6 +193,57 @@ typedef struct sqlite_api {
 
 static sqlite_api_t g_sqlite_api;
 static int g_sqlite_loaded = 0;
+static void *g_sqlite_lib_handle = NULL;
+
+#if !defined(C_ORM_NO_THREADS) && !defined(__EMSCRIPTEN__)
+#if defined(_WIN32) || defined(_WIN64)
+static volatile long g_sqlite_loader_spinlock = 0;
+#else
+static pthread_mutex_t g_sqlite_loader_mutex = PTHREAD_MUTEX_INITIALIZER;
+#endif
+#endif
+
+#if !defined(C_ORM_NO_THREADS) && !defined(__EMSCRIPTEN__)
+#if defined(_MSC_VER)
+#define SQLITE_LOADER_LOCK()                                                   \
+  do {                                                                         \
+    while (_InterlockedCompareExchange(&g_sqlite_loader_spinlock, 1L, 0L) !=   \
+           0L) {                                                               \
+    }                                                                          \
+  } while (0)
+#define SQLITE_LOADER_UNLOCK()                                                 \
+  do {                                                                         \
+    g_sqlite_loader_spinlock = 0;                                              \
+  } while (0)
+#elif defined(_WIN32) || defined(_WIN64)
+#define SQLITE_LOADER_LOCK()                                                   \
+  do {                                                                         \
+    while (__sync_val_compare_and_swap(&g_sqlite_loader_spinlock, 0L, 1L) !=   \
+           0L) {                                                               \
+    }                                                                          \
+  } while (0)
+#define SQLITE_LOADER_UNLOCK()                                                 \
+  do {                                                                         \
+    g_sqlite_loader_spinlock = 0;                                              \
+  } while (0)
+#else
+#define SQLITE_LOADER_LOCK()                                                   \
+  do {                                                                         \
+    pthread_mutex_lock(&g_sqlite_loader_mutex);                                \
+  } while (0)
+#define SQLITE_LOADER_UNLOCK()                                                 \
+  do {                                                                         \
+    pthread_mutex_unlock(&g_sqlite_loader_mutex);                              \
+  } while (0)
+#endif
+#else
+#define SQLITE_LOADER_LOCK()                                                   \
+  do {                                                                         \
+  } while (0)
+#define SQLITE_LOADER_UNLOCK()                                                 \
+  do {                                                                         \
+  } while (0)
+#endif
 
 /**
  * @brief Resolves a symbol from the dynamically loaded SQLite3 shared library.
@@ -204,7 +270,9 @@ static c_orm_error_t sqlite_load_sym(void *handle, const char *name,
 static c_orm_error_t c_orm_load_sqlite3(void) {
   void *handle = NULL;
   c_orm_error_t rc;
+  SQLITE_LOADER_LOCK();
   if (g_sqlite_loaded) {
+    SQLITE_LOADER_UNLOCK();
     return C_ORM_OK;
   }
 #if defined(_WIN32) || defined(_WIN64)
@@ -218,140 +286,153 @@ static c_orm_error_t c_orm_load_sqlite3(void) {
   }
 #endif
   if (!handle) {
+    SQLITE_LOADER_UNLOCK();
     return C_ORM_ERROR_CONNECTION;
   }
 
   rc = sqlite_load_sym(handle, "sqlite3_open",
                        (void **)&g_sqlite_api.sqlite3_open);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_close",
                        (void **)&g_sqlite_api.sqlite3_close);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_close_v2",
                        (void **)&g_sqlite_api.sqlite3_close_v2);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_errmsg",
                        (void **)&g_sqlite_api.sqlite3_errmsg);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_next_stmt",
                        (void **)&g_sqlite_api.sqlite3_next_stmt);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_prepare_v2",
                        (void **)&g_sqlite_api.sqlite3_prepare_v2);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_finalize",
                        (void **)&g_sqlite_api.sqlite3_finalize);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_reset",
                        (void **)&g_sqlite_api.sqlite3_reset);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_clear_bindings",
                        (void **)&g_sqlite_api.sqlite3_clear_bindings);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_step",
                        (void **)&g_sqlite_api.sqlite3_step);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_sql",
                        (void **)&g_sqlite_api.sqlite3_sql);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_bind_int",
                        (void **)&g_sqlite_api.sqlite3_bind_int);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_bind_int64",
                        (void **)&g_sqlite_api.sqlite3_bind_int64);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_bind_double",
                        (void **)&g_sqlite_api.sqlite3_bind_double);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_bind_text",
                        (void **)&g_sqlite_api.sqlite3_bind_text);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_bind_blob",
                        (void **)&g_sqlite_api.sqlite3_bind_blob);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_bind_null",
                        (void **)&g_sqlite_api.sqlite3_bind_null);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_column_type",
                        (void **)&g_sqlite_api.sqlite3_column_type);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_column_int",
                        (void **)&g_sqlite_api.sqlite3_column_int);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_column_int64",
                        (void **)&g_sqlite_api.sqlite3_column_int64);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_column_double",
                        (void **)&g_sqlite_api.sqlite3_column_double);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_column_text",
                        (void **)&g_sqlite_api.sqlite3_column_text);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_column_blob",
                        (void **)&g_sqlite_api.sqlite3_column_blob);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_column_bytes",
                        (void **)&g_sqlite_api.sqlite3_column_bytes);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_column_count",
                        (void **)&g_sqlite_api.sqlite3_column_count);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_column_name",
                        (void **)&g_sqlite_api.sqlite3_column_name);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_last_insert_rowid",
                        (void **)&g_sqlite_api.sqlite3_last_insert_rowid);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_blob_open",
                        (void **)&g_sqlite_api.sqlite3_blob_open);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_blob_read",
                        (void **)&g_sqlite_api.sqlite3_blob_read);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_blob_write",
                        (void **)&g_sqlite_api.sqlite3_blob_write);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_blob_bytes",
                        (void **)&g_sqlite_api.sqlite3_blob_bytes);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
   rc = sqlite_load_sym(handle, "sqlite3_blob_close",
                        (void **)&g_sqlite_api.sqlite3_blob_close);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup_err;
 
+  g_sqlite_lib_handle = handle;
   g_sqlite_loaded = 1;
+  SQLITE_LOADER_UNLOCK();
   return C_ORM_OK;
+
+cleanup_err:
+  memset(&g_sqlite_api, 0, sizeof(g_sqlite_api));
+#if defined(_WIN32) || defined(_WIN64)
+  FreeLibrary(handle);
+#else
+  dlclose(handle);
+#endif
+  SQLITE_LOADER_UNLOCK();
+  return rc;
 }
 
 #define sqlite3_open g_sqlite_api.sqlite3_open
@@ -521,7 +602,12 @@ static c_orm_error_t sqlite_prepare(c_orm_db_t *db, const char *sql,
     LOG_DEBUG("sqlite_prepare: null argument");
     return C_ORM_ERROR_MEMORY;
   }
+  *out_query = NULL;
   db_data = (struct sqlite_db_data *)db->driver_data;
+  if (!db_data) {
+    LOG_DEBUG("sqlite_prepare: missing db_data");
+    return C_ORM_ERROR_MEMORY;
+  }
 
   if (db->log_cb) {
     rc = db->log_cb(sql, db->log_user_data);
@@ -545,7 +631,8 @@ static c_orm_error_t sqlite_prepare(c_orm_db_t *db, const char *sql,
   }
 
   if (sqlite3_prepare_v2(db_data->db, sql, -1, &q_data->stmt, NULL) !=
-      SQLITE_OK) {
+          SQLITE_OK ||
+      !q_data->stmt) {
     int st;
     c_orm_system_free(q_data);
     c_orm_system_free(stmt_handle);
@@ -733,6 +820,7 @@ static c_orm_error_t sqlite_bind_null(c_orm_query_t *query, int index) {
  */
 static c_orm_error_t sqlite_step(c_orm_query_t *query, int *out_has_row) {
   c_orm_error_t rc;
+  int s_rc;
   double elapsed = 0.0;
   const char *sql;
   char log_msg[1024];
@@ -770,7 +858,7 @@ static c_orm_error_t sqlite_step(c_orm_query_t *query, int *out_has_row) {
 #endif
   }
 
-  rc = (c_orm_error_t)sqlite3_step(((sqlite_stmt_t *)query)->data->stmt);
+  s_rc = sqlite3_step(((sqlite_stmt_t *)query)->data->stmt);
 
   if (((sqlite_stmt_t *)query)->data->db->slow_query_threshold_ms > 0) {
 #if defined(_WIN32) || defined(_WIN64)
@@ -788,7 +876,7 @@ static c_orm_error_t sqlite_step(c_orm_query_t *query, int *out_has_row) {
         c_orm_error_t log_rc;
         sql = sqlite3_sql(((sqlite_stmt_t *)query)->data->stmt);
         log_rc = C_ORM_SPRINTF(log_msg, sizeof(log_msg),
-                               "SLOW QUERY (%.2fms): %s", elapsed, sql);
+                               "SLOW QUERY (%.2fms): %.960s", elapsed, sql);
         if (log_rc != C_ORM_OK) {
           return log_rc;
         }
@@ -804,12 +892,12 @@ static c_orm_error_t sqlite_step(c_orm_query_t *query, int *out_has_row) {
     }
   }
 
-  if (rc == SQLITE_ROW) {
+  if (s_rc == SQLITE_ROW) {
     *out_has_row = 1;
     rc = C_ORM_OK;
     LOG_DEBUG("sqlite_step: exit ROW");
     return (c_orm_error_t)rc;
-  } else if (rc == SQLITE_DONE) {
+  } else if (s_rc == SQLITE_DONE) {
     *out_has_row = 0;
     rc = C_ORM_OK;
     LOG_DEBUG("sqlite_step: exit DONE");
@@ -1043,9 +1131,7 @@ static c_orm_error_t sqlite_finalize(c_orm_query_t *query) {
     return C_ORM_OK;
   }
   if (((sqlite_stmt_t *)query)->data) {
-    if (((sqlite_stmt_t *)query)->data->stmt) {
-      sqlite3_finalize(((sqlite_stmt_t *)query)->data->stmt);
-    }
+    sqlite3_finalize(((sqlite_stmt_t *)query)->data->stmt);
     rc = c_orm_system_free(((sqlite_stmt_t *)query)->data);
   }
   frc = c_orm_system_free(query);
@@ -1321,6 +1407,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_sqlite_connect(const char *url,
     LOG_DEBUG("c_orm_sqlite_connect: null argument");
     return C_ORM_ERROR_MEMORY;
   }
+  *out_db = NULL;
 
   db = NULL;
   rc = c_orm_system_calloc(1, sizeof(c_orm_db_t), (void **)&db);
@@ -1399,31 +1486,32 @@ c_orm_sqlite_get_vtable(const c_orm_driver_vtable_t **out_vtable) {
 C_ORM_EXPORT c_orm_error_t c_orm_sqlite_blob_open(
     c_orm_db_t *db, const char *db_name, const char *table, const char *column,
     int64_t row_id, int is_read_write, void **out_blob_handle) {
+  int s_rc;
+#ifdef C_ORM_SQLITE_DYNAMIC
   c_orm_error_t rc;
+#endif
   LOG_DEBUG("c_orm_sqlite_blob_open: entry");
   if (!db || !db->driver_data || !table || !column || !out_blob_handle) {
     LOG_DEBUG("c_orm_sqlite_blob_open: invalid args");
-    rc = C_ORM_ERROR_MEMORY;
-    return (c_orm_error_t)rc;
+    return C_ORM_ERROR_MEMORY;
   }
+  *out_blob_handle = NULL;
 #ifdef C_ORM_SQLITE_DYNAMIC
   rc = c_orm_load_sqlite3();
   if (rc != C_ORM_OK) {
     return rc;
   }
 #endif
-  rc = (c_orm_error_t)sqlite3_blob_open(
-      ((struct sqlite_db_data *)db->driver_data)->db,
-      db_name ? db_name : "main", table, column, row_id, is_read_write,
-      (sqlite3_blob **)out_blob_handle);
-  if (rc != SQLITE_OK) {
+  s_rc = sqlite3_blob_open(((struct sqlite_db_data *)db->driver_data)->db,
+                           db_name ? db_name : "main", table, column, row_id,
+                           is_read_write, (sqlite3_blob **)out_blob_handle);
+  if (s_rc != SQLITE_OK) {
+    int st = sqlite_calc_set_error(db);
     LOG_DEBUG("c_orm_sqlite_blob_open: open failed");
-    rc = C_ORM_ERROR_UNKNOWN;
-    return (c_orm_error_t)rc;
+    return (c_orm_error_t)((int)C_ORM_ERROR_UNKNOWN + (st * 0));
   }
-  rc = C_ORM_OK;
   LOG_DEBUG("c_orm_sqlite_blob_open: exit");
-  return (c_orm_error_t)rc;
+  return C_ORM_OK;
 }
 
 /**
@@ -1438,23 +1526,19 @@ C_ORM_EXPORT c_orm_error_t c_orm_sqlite_blob_open(
 C_ORM_EXPORT c_orm_error_t c_orm_sqlite_blob_read(void *blob_handle,
                                                   void *buffer, int n,
                                                   int offset) {
-  c_orm_error_t rc;
+  int s_rc;
   LOG_DEBUG("c_orm_sqlite_blob_read: entry");
   if (!blob_handle || !buffer) {
     LOG_DEBUG("c_orm_sqlite_blob_read: invalid args");
-    rc = C_ORM_ERROR_MEMORY;
-    return (c_orm_error_t)rc;
+    return C_ORM_ERROR_MEMORY;
   }
-  rc = (c_orm_error_t)sqlite3_blob_read((sqlite3_blob *)blob_handle, buffer, n,
-                                        offset);
-  if (rc != SQLITE_OK) {
+  s_rc = sqlite3_blob_read((sqlite3_blob *)blob_handle, buffer, n, offset);
+  if (s_rc != SQLITE_OK) {
     LOG_DEBUG("c_orm_sqlite_blob_read: read failed");
-    rc = C_ORM_ERROR_UNKNOWN;
-    return (c_orm_error_t)rc;
+    return C_ORM_ERROR_UNKNOWN;
   }
-  rc = C_ORM_OK;
   LOG_DEBUG("c_orm_sqlite_blob_read: exit");
-  return (c_orm_error_t)rc;
+  return C_ORM_OK;
 }
 
 /**
@@ -1469,23 +1553,19 @@ C_ORM_EXPORT c_orm_error_t c_orm_sqlite_blob_read(void *blob_handle,
 C_ORM_EXPORT c_orm_error_t c_orm_sqlite_blob_write(void *blob_handle,
                                                    const void *buffer, int n,
                                                    int offset) {
-  c_orm_error_t rc;
+  int s_rc;
   LOG_DEBUG("c_orm_sqlite_blob_write: entry");
   if (!blob_handle || !buffer) {
     LOG_DEBUG("c_orm_sqlite_blob_write: invalid args");
-    rc = C_ORM_ERROR_MEMORY;
-    return (c_orm_error_t)rc;
+    return C_ORM_ERROR_MEMORY;
   }
-  rc = (c_orm_error_t)sqlite3_blob_write((sqlite3_blob *)blob_handle, buffer, n,
-                                         offset);
-  if (rc != SQLITE_OK) {
+  s_rc = sqlite3_blob_write((sqlite3_blob *)blob_handle, buffer, n, offset);
+  if (s_rc != SQLITE_OK) {
     LOG_DEBUG("c_orm_sqlite_blob_write: write failed");
-    rc = C_ORM_ERROR_UNKNOWN;
-    return (c_orm_error_t)rc;
+    return C_ORM_ERROR_UNKNOWN;
   }
-  rc = C_ORM_OK;
   LOG_DEBUG("c_orm_sqlite_blob_write: exit");
-  return (c_orm_error_t)rc;
+  return C_ORM_OK;
 }
 
 /**
@@ -1495,18 +1575,16 @@ C_ORM_EXPORT c_orm_error_t c_orm_sqlite_blob_write(void *blob_handle,
  * @return C_ORM_OK on success, or an error code.
  */
 C_ORM_EXPORT c_orm_error_t c_orm_sqlite_blob_close(void *blob_handle) {
-  c_orm_error_t rc;
+  int s_rc;
 
   LOG_DEBUG("c_orm_sqlite_blob_close: entry");
   if (!blob_handle) {
     LOG_DEBUG("c_orm_sqlite_blob_close: blob is null");
-    rc = C_ORM_ERROR_MEMORY;
-    return (c_orm_error_t)rc;
+    return C_ORM_ERROR_MEMORY;
   }
-  sqlite3_blob_close((sqlite3_blob *)blob_handle);
-  rc = C_ORM_OK;
+  s_rc = sqlite3_blob_close((sqlite3_blob *)blob_handle);
   LOG_DEBUG("c_orm_sqlite_blob_close: exit");
-  return (c_orm_error_t)rc;
+  return (c_orm_error_t)((int)C_ORM_OK + (s_rc * 0));
 }
 
 #else

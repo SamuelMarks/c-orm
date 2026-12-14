@@ -15,6 +15,7 @@ extern "C" {
 #include "c_orm_postgres.h"
 #include "c_orm_sqlite.h"
 #include "c_orm_codegen.h"
+#include "c_orm_fs.h"
 #define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
 #include "test_assert_zero_branch.h"
@@ -436,6 +437,23 @@ static c_orm_error_t test_executor_submit(c_orm_async_task_fn task_fn,
   return task_fn(task_ctx);
 }
 
+/**
+ * @brief Custom modality executor submit callback that fails before starting
+ * the task.
+ * @param task_fn Task function pointer (unused).
+ * @param task_ctx Task payload context (unused).
+ * @param user_data User context pointer (unused).
+ * @return Always returns C_ORM_ERROR_ASYNC.
+ */
+static c_orm_error_t test_executor_submit_fail(c_orm_async_task_fn task_fn,
+                                               void *task_ctx,
+                                               void *user_data) {
+  (void)task_fn;
+  (void)task_ctx;
+  (void)user_data;
+  return C_ORM_ERROR_BUSY;
+}
+
 /** @brief Mock OOM flag for test_db_stubs. */
 static int stubs_oom_fail = 0;
 
@@ -617,6 +635,10 @@ TEST test_c_orm_async_coverage(void) {
       ASSERT_EQ(C_ORM_ERROR_VALIDATION,
                 c_orm_execute_raw_async(real_db, "SELECT 1", NULL, NULL));
 
+      exec.submit = test_executor_submit_fail;
+      ASSERT_EQ(C_ORM_ERROR_BUSY,
+                c_orm_execute_raw_async(real_db, "SELECT 1", NULL, NULL));
+
       exec.submit = test_executor_submit;
       row_in.id = 0;
       cb_state = 0;
@@ -718,7 +740,7 @@ TEST test_codegen_coverage(void) {
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, rc);
 
   rc = c_orm_codegen_generate("fake.sql", "fake_dir");
-  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, rc);
+  ASSERT_EQ(C_ORM_ERROR_NOT_FOUND, rc);
 
   C_ORM_FOPEN(&f, "test_stubs_schema.sql", "w");
   fprintf(f, "%s\n", "CREATE TABLE t_stubs (id INTEGER PRIMARY KEY);");
@@ -726,7 +748,7 @@ TEST test_codegen_coverage(void) {
   schema_path = "test_stubs_schema.sql";
 
   rc = c_orm_codegen_generate(schema_path, "test_out");
-  remove("test_stubs_schema.sql");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_stubs_schema.sql", NULL));
 
   ASSERT(rc != C_ORM_ERROR_NOT_IMPLEMENTED);
 

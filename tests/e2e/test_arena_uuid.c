@@ -147,6 +147,10 @@ TEST test_arena_coverage(void) {
   rc = c_orm_arena_alloc(arena, 10, NULL);
   ASSERT_NEQ(0, rc);
 
+  rc = c_orm_arena_alloc(arena, (size_t)-1, &ptr);
+  ASSERT_EQ(C_ORM_ERROR_MEMORY, rc);
+  ASSERT(ptr == NULL);
+
   /* allocate normal */
   rc = c_orm_arena_alloc(arena, 10, &ptr);
   ASSERT_EQ(C_ORM_OK, rc);

@@ -128,6 +128,8 @@ static c_orm_error_t c_orm_columns_free(const c_orm_table_meta_t *meta,
         poly->points = NULL;
         poly->num_points = 0;
       }
+    } else if (col->type == C_ORM_TYPE_POINT) {
+      /* Inline c_orm_point_t struct; no heap allocation to free. */
     } else if (col->is_nullable) {
       if (*(void **)field_ptr) {
         c_orm_system_free(*(void **)field_ptr);
@@ -237,6 +239,17 @@ C_ORM_EXPORT c_orm_error_t c_orm_hydrate_row_from(
           c_orm_system_free(b->data);
         b->data = NULL;
         b->size = 0;
+        break;
+      }
+      case C_ORM_TYPE_POINT:
+        memset(field_ptr, 0, sizeof(c_orm_point_t));
+        break;
+      case C_ORM_TYPE_POLYGON: {
+        c_orm_polygon_t *poly = (c_orm_polygon_t *)field_ptr;
+        if (poly->points)
+          c_orm_system_free(poly->points);
+        poly->points = NULL;
+        poly->num_points = 0;
         break;
       }
       default:
@@ -677,6 +690,168 @@ error_out:
   return rc;
 }
 
+static c_orm_error_t c_orm_relations_free(const c_orm_table_meta_t *meta,
+                                          void *obj);
+
+/**
+ * @brief Generic array layout matching cdd-c.
+ * @var data Pointer to contiguous array elements.
+ * @var length Current number of elements stored in the array.
+ * @var capacity Total allocated capacity of the array.
+ */
+struct Generic_Array {
+  /** @brief Pointer to contiguous array elements. */
+  void *data;
+  /** @brief Current number of elements stored in the array. */
+  size_t length;
+  /** @brief Total allocated capacity of the array. */
+  size_t capacity;
+};
+
+/**
+ * @brief Checks whether a relation uses inline `(Type *data, size_t len)`
+ * layout (`C_ORM_DEFINE_RELATION` sentinel `lazy_ctx_offset == (size_t)-1`).
+ * @param rel Relation metadata descriptor.
+ * @return 1 if inline macro layout, 0 if `Generic_Array` layout.
+ */
+static int api_calc_rel_is_inline(const c_orm_relation_meta_t *rel) {
+  return (rel->lazy_ctx_offset == (size_t)-1) ? 1 : 0;
+}
+
+/**
+ * @brief Resolves a relation's lazy-load context pointer into `*out_ctx`, or
+ * sets `*out_ctx = NULL` when inline sentinel `(size_t)-1` is configured or
+ * `lazy_ctx_offset` aliases `data_offset`.
+ * @param obj Struct instance pointer.
+ * @param rel Relation metadata descriptor.
+ * @param out_ctx Output pointer receiving `c_orm_lazy_load_context_t *` or
+ * NULL.
+ * @return 1 when `*out_ctx` is non-NULL, 0 when absent.
+ */
+static int api_calc_rel_lazy_ctx(void *obj, const c_orm_relation_meta_t *rel,
+                                 c_orm_lazy_load_context_t **out_ctx) {
+  if (rel->lazy_ctx_offset == (size_t)-1 ||
+      rel->lazy_ctx_offset == rel->data_offset) {
+    *out_ctx = NULL;
+    return 0;
+  }
+  *out_ctx =
+      (c_orm_lazy_load_context_t *)(void *)((char *)obj + rel->lazy_ctx_offset);
+  return 1;
+}
+
+/**
+ * @brief Determines whether a relation field on `obj` is currently loaded.
+ * @param obj Struct instance pointer.
+ * @param rel Relation metadata descriptor.
+ * @return 1 if loaded, 0 otherwise.
+ */
+static int api_calc_rel_is_loaded(const void *obj,
+                                  const c_orm_relation_meta_t *rel) {
+  if (rel->lazy_ctx_offset == (size_t)-1 ||
+      rel->lazy_ctx_offset == rel->data_offset) {
+    return (*(void *const *)(const void *)((const char *)obj +
+                                           rel->data_offset) != NULL)
+               ? 1
+               : 0;
+  }
+  return ((const c_orm_lazy_load_context_t
+               *)(const void *)((const char *)obj + rel->lazy_ctx_offset))
+                 ->is_loaded
+             ? 1
+             : 0;
+}
+
+/**
+ * @brief Releases heap allocations for a single relation `rel` on `obj`.
+ * @param obj Parent struct instance pointer.
+ * @param rel Relation metadata descriptor to release.
+ * @return C_ORM_OK.
+ */
+static c_orm_error_t
+api_single_rel_cleanup_free(void *obj, const c_orm_relation_meta_t *rel) {
+  void *target_data_ptr = (char *)obj + rel->data_offset;
+  c_orm_lazy_load_context_t *ctx = NULL;
+  int has_ctx = api_calc_rel_lazy_ctx(obj, rel, &ctx);
+  int is_inline = api_calc_rel_is_inline(rel);
+
+  if (api_calc_rel_is_loaded(obj, rel) && rel->target_meta) {
+    switch (rel->type) {
+    case C_ORM_RELATION_ONE_TO_ONE:
+    case C_ORM_RELATION_BELONGS_TO: {
+      void *ptr = *(void **)target_data_ptr;
+      if (ptr) {
+        c_orm_relations_free(rel->target_meta, ptr);
+        c_orm_columns_free(rel->target_meta, ptr);
+        c_orm_system_free(ptr);
+        *(void **)target_data_ptr = NULL;
+      }
+      break;
+    }
+    default: {
+      if (!is_inline) {
+        struct Generic_Array *arr = (struct Generic_Array *)target_data_ptr;
+        if (arr->data) {
+          size_t j;
+          for (j = 0; j < arr->length; j++) {
+            void *child =
+                (char *)arr->data + (j * rel->target_meta->struct_size);
+            c_orm_relations_free(rel->target_meta, child);
+            c_orm_columns_free(rel->target_meta, child);
+          }
+          c_orm_system_free(arr->data);
+          arr->data = NULL;
+          arr->length = 0;
+          arr->capacity = 0;
+        }
+      } else {
+        void *inline_data = *(void **)target_data_ptr;
+        size_t *inline_len =
+            (size_t *)(void *)((char *)obj + rel->target_array_len_offset);
+        size_t j;
+        for (j = 0; j < *inline_len; j++) {
+          void *child =
+              (char *)inline_data + (j * rel->target_meta->struct_size);
+          c_orm_relations_free(rel->target_meta, child);
+          c_orm_columns_free(rel->target_meta, child);
+        }
+        c_orm_system_free(inline_data);
+        *(void **)target_data_ptr = NULL;
+        *inline_len = 0;
+      }
+      break;
+    }
+    }
+    if (has_ctx) {
+      ctx->is_loaded = 0;
+    }
+  }
+  return C_ORM_OK;
+}
+
+/**
+ * @brief Finalizes a cached statement on an error cleanup path.
+ * @param db Database connection.
+ * @param query Cached prepared query handle.
+ * @return Result of `c_orm_finalize_cached`.
+ */
+static c_orm_error_t api_cached_stmt_cleanup_free(c_orm_db_t *db,
+                                                  c_orm_query_t *query) {
+  return c_orm_finalize_cached(db, query);
+}
+
+/**
+ * @brief Releases both loaded relations and column heap allocations on `obj`.
+ * @param meta Table metadata.
+ * @param obj Struct instance to clean up.
+ * @return C_ORM_OK.
+ */
+static c_orm_error_t api_row_cleanup_free(const c_orm_table_meta_t *meta,
+                                          void *obj) {
+  c_orm_relations_free(meta, obj);
+  return c_orm_columns_free(meta, obj);
+}
+
 /**
  * @brief Hydrate a single record from a prepared query into the struct.
  *
@@ -704,164 +879,171 @@ C_ORM_EXPORT c_orm_error_t c_orm_hydrate_row(c_orm_db_t *db,
 
   /* Dynamic nested hydration for prefix columns (e.g. "company_id") */
   if (db->vtable->get_column_count && db->vtable->get_column_name) {
-    c_orm_error_t count_rc = db->vtable->get_column_count(query, &col_count);
-    if (count_rc != C_ORM_OK)
-      return count_rc;
-    {
-      for (i = (int)meta->num_columns; i < col_count; i++) {
-        const char *col_name = NULL;
-        c_orm_error_t name_rc =
-            db->vtable->get_column_name(query, i, &col_name);
-        if (name_rc != C_ORM_OK)
-          return name_rc;
-        if (col_name) {
-          size_t rel_idx;
-          for (rel_idx = 0; rel_idx < meta->num_relations; rel_idx++) {
-            const c_orm_relation_meta_t *rel = &meta->relations[rel_idx];
-            size_t prefix_len = strlen(rel->field_name);
-            if (strncmp(col_name, rel->field_name, prefix_len) == 0 &&
-                col_name[prefix_len] == '_') {
-              const char *target_col_name = col_name + prefix_len + 1;
-              size_t tc;
-              for (tc = 0; tc < rel->target_meta->num_columns; tc++) {
-                if (strcmp(rel->target_meta->columns[tc].name,
-                           target_col_name) == 0) {
-                  /* We found a match! Initialize proxy if needed and hydrate */
-                  void *context_ptr = (char *)out_struct + rel->struct_offset;
-                  c_orm_lazy_load_context_t *ctx =
-                      (c_orm_lazy_load_context_t
-                           *)(void *)((char *)context_ptr +
-                                      (rel->lazy_ctx_offset -
-                                       rel->struct_offset));
-                  void *target_data_ptr =
-                      (char *)context_ptr +
-                      (rel->data_offset - rel->struct_offset);
+    rc = db->vtable->get_column_count(query, &col_count);
+    if (rc != C_ORM_OK) {
+      goto cleanup;
+    }
+    for (i = (int)meta->num_columns; i < col_count; i++) {
+      const char *col_name = NULL;
+      rc = db->vtable->get_column_name(query, i, &col_name);
+      if (rc != C_ORM_OK) {
+        goto cleanup;
+      }
+      if (col_name) {
+        size_t rel_idx;
+        for (rel_idx = 0; rel_idx < meta->num_relations; rel_idx++) {
+          const c_orm_relation_meta_t *rel = &meta->relations[rel_idx];
+          size_t prefix_len = strlen(rel->field_name);
+          if (strncmp(col_name, rel->field_name, prefix_len) == 0 &&
+              col_name[prefix_len] == '_') {
+            const char *target_col_name = col_name + prefix_len + 1;
+            size_t tc;
+            for (tc = 0; tc < rel->target_meta->num_columns; tc++) {
+              if (strcmp(rel->target_meta->columns[tc].name, target_col_name) ==
+                  0) {
+                /* We found a match! Initialize proxy if needed and hydrate */
+                c_orm_lazy_load_context_t *ctx = NULL;
+                int has_ctx = api_calc_rel_lazy_ctx(out_struct, rel, &ctx);
+                void *target_data_ptr = (char *)out_struct + rel->data_offset;
 
-                  if (rel->type == C_ORM_RELATION_ONE_TO_ONE ||
-                      rel->type == C_ORM_RELATION_BELONGS_TO) {
-                    void *nested_struct = *(void **)target_data_ptr;
-                    int is_null = 0;
+                if (rel->type == C_ORM_RELATION_ONE_TO_ONE ||
+                    rel->type == C_ORM_RELATION_BELONGS_TO) {
+                  void *nested_struct = *(void **)target_data_ptr;
+                  int is_null = 0;
 
-                    if (!nested_struct) {
-                      /* Check if this prefix column itself is null first to
-                       * avoid instantiating empty structs */
-                      rc = db->vtable->is_null(query, i, &is_null);
+                  if (!nested_struct) {
+                    /* Check if this prefix column itself is null first to
+                     * avoid instantiating empty structs */
+                    rc = db->vtable->is_null(query, i, &is_null);
+                    if (rc != C_ORM_OK) {
+                      goto cleanup;
+                    }
+                    if (!is_null) {
+                      rc = c_orm_system_calloc(1, rel->target_meta->struct_size,
+                                               &nested_struct);
                       if (rc != C_ORM_OK) {
-                        return rc;
+                        goto cleanup;
                       }
-                      if (!is_null) {
-                        rc = c_orm_system_calloc(
-                            1, rel->target_meta->struct_size, &nested_struct);
-                        if (rc != C_ORM_OK) {
-                          return rc;
-                        }
-                        *(void **)target_data_ptr = nested_struct;
+                      *(void **)target_data_ptr = nested_struct;
+                      if (has_ctx) {
                         ctx->is_loaded = 1;
                       }
                     }
+                  }
 
-                    if (nested_struct) {
-                      const c_orm_column_meta_t *tcol =
-                          &rel->target_meta->columns[tc];
-                      void *field_ptr = (char *)nested_struct + tcol->offset;
+                  if (nested_struct) {
+                    const c_orm_column_meta_t *tcol =
+                        &rel->target_meta->columns[tc];
+                    void *field_ptr = (char *)nested_struct + tcol->offset;
 
-                      switch (tcol->type) {
-                      case C_ORM_TYPE_INT32: {
-                        rc = db->vtable->get_int32(query, i,
-                                                   (int32_t *)field_ptr);
-                        if (rc != C_ORM_OK)
-                          return rc;
-                        break;
+                    switch (tcol->type) {
+                    case C_ORM_TYPE_INT32: {
+                      rc =
+                          db->vtable->get_int32(query, i, (int32_t *)field_ptr);
+                      if (rc != C_ORM_OK) {
+                        goto cleanup;
                       }
-                      case C_ORM_TYPE_INT64: {
-                        rc = db->vtable->get_int64(query, i,
-                                                   (int64_t *)field_ptr);
-                        if (rc != C_ORM_OK)
-                          return rc;
-                        break;
+                      break;
+                    }
+                    case C_ORM_TYPE_INT64: {
+                      rc =
+                          db->vtable->get_int64(query, i, (int64_t *)field_ptr);
+                      if (rc != C_ORM_OK) {
+                        goto cleanup;
                       }
-                      case C_ORM_TYPE_FLOAT: {
-                        double fval = 0.0;
-                        rc = db->vtable->get_double(query, i, &fval);
-                        if (rc != C_ORM_OK)
-                          return rc;
-                        *(float *)field_ptr = (float)fval;
-                        break;
+                      break;
+                    }
+                    case C_ORM_TYPE_FLOAT: {
+                      double fval = 0.0;
+                      rc = db->vtable->get_double(query, i, &fval);
+                      if (rc != C_ORM_OK) {
+                        goto cleanup;
                       }
-                      case C_ORM_TYPE_DOUBLE: {
-                        rc = db->vtable->get_double(query, i,
-                                                    (double *)field_ptr);
-                        if (rc != C_ORM_OK)
-                          return rc;
-                        break;
+                      *(float *)field_ptr = (float)fval;
+                      break;
+                    }
+                    case C_ORM_TYPE_DOUBLE: {
+                      rc =
+                          db->vtable->get_double(query, i, (double *)field_ptr);
+                      if (rc != C_ORM_OK) {
+                        goto cleanup;
                       }
-                      case C_ORM_TYPE_DECIMAL:
-                      case C_ORM_TYPE_DECFLOAT: {
-                        if (db->vtable->get_decimal) {
-                          rc = db->vtable->get_decimal(
-                              query, i, (c_orm_decimal_t *)field_ptr);
-                          if (rc != C_ORM_OK)
-                            return rc;
+                      break;
+                    }
+                    case C_ORM_TYPE_DECIMAL:
+                    case C_ORM_TYPE_DECFLOAT: {
+                      if (db->vtable->get_decimal) {
+                        rc = db->vtable->get_decimal(
+                            query, i, (c_orm_decimal_t *)field_ptr);
+                        if (rc != C_ORM_OK) {
+                          goto cleanup;
                         }
-                        break;
                       }
-                      case C_ORM_TYPE_STRING: {
-                        const char *str_val = NULL;
-                        rc = db->vtable->get_string(query, i, &str_val);
-                        if (rc != C_ORM_OK)
-                          return rc;
-                        if (str_val) {
-                          char **dst = (char **)field_ptr;
-                          *dst = NULL;
-                          rc = c_orm_system_malloc(strlen(str_val) + 1,
-                                                   (void **)dst);
-                          if (rc != C_ORM_OK)
-                            return rc;
-                          rc = C_ORM_STRCPY(*dst, strlen(str_val) + 1, str_val);
-                          if (rc != C_ORM_OK)
-                            return rc;
+                      break;
+                    }
+                    case C_ORM_TYPE_STRING: {
+                      const char *str_val = NULL;
+                      rc = db->vtable->get_string(query, i, &str_val);
+                      if (rc != C_ORM_OK) {
+                        goto cleanup;
+                      }
+                      if (str_val) {
+                        char **dst = (char **)field_ptr;
+                        *dst = NULL;
+                        rc = c_orm_system_malloc(strlen(str_val) + 1,
+                                                 (void **)dst);
+                        if (rc != C_ORM_OK) {
+                          goto cleanup;
                         }
-                        break;
+                        rc = C_ORM_STRCPY(*dst, strlen(str_val) + 1, str_val);
+                        if (rc != C_ORM_OK) {
+                          goto cleanup;
+                        }
                       }
-                      case C_ORM_TYPE_BLOB: {
-                        const void *blob_val = NULL;
-                        size_t blob_size = 0;
-                        rc = db->vtable->get_blob(query, i, &blob_val,
-                                                  &blob_size);
-                        if (rc != C_ORM_OK)
-                          return rc;
-                        /* Not dealing with blob struct allocation here for
-                         * brevity */
-                        break;
+                      break;
+                    }
+                    case C_ORM_TYPE_BLOB: {
+                      const void *blob_val = NULL;
+                      size_t blob_size = 0;
+                      rc =
+                          db->vtable->get_blob(query, i, &blob_val, &blob_size);
+                      if (rc != C_ORM_OK) {
+                        goto cleanup;
                       }
-                      case C_ORM_TYPE_BOOL: {
-                        int32_t bool_val = 0;
-                        rc = db->vtable->get_int32(query, i, &bool_val);
-                        if (rc != C_ORM_OK)
-                          return rc;
-                        *(unsigned char *)field_ptr =
-                            (unsigned char)(bool_val != 0 ? 1 : 0);
-                        break;
+                      break;
+                    }
+                    case C_ORM_TYPE_BOOL: {
+                      int32_t bool_val = 0;
+                      rc = db->vtable->get_int32(query, i, &bool_val);
+                      if (rc != C_ORM_OK) {
+                        goto cleanup;
                       }
-                      default:
-                        break;
-                      }
+                      *(unsigned char *)field_ptr =
+                          (unsigned char)(bool_val != 0 ? 1 : 0);
+                      break;
+                    }
+                    default:
+                      break;
+                    }
 
-                      /* If this is the last column for this relation, try
-                       * caching it */
-                      if (tc == rel->target_meta->num_columns - 1) {
-                        void *cached_nested = NULL;
-                        rc = c_orm_hydrate_cache_row(db, rel->target_meta,
-                                                     nested_struct,
-                                                     &cached_nested);
-                        if (rc != C_ORM_OK)
-                          return rc;
-                        *(void **)target_data_ptr = cached_nested;
+                    /* If this is the last column for this relation, try
+                     * caching it */
+                    if (tc == rel->target_meta->num_columns - 1) {
+                      void *cached_nested = NULL;
+                      rc = c_orm_hydrate_cache_row(
+                          db, rel->target_meta, nested_struct, &cached_nested);
+                      if (rc != C_ORM_OK) {
+                        goto cleanup;
                       }
+                      if (cached_nested != nested_struct) {
+                        c_orm_columns_free(rel->target_meta, nested_struct);
+                        c_orm_system_free(nested_struct);
+                      }
+                      *(void **)target_data_ptr = cached_nested;
                     }
                   }
-                  break;
                 }
+                break;
               }
             }
           }
@@ -870,14 +1052,36 @@ C_ORM_EXPORT c_orm_error_t c_orm_hydrate_row(c_orm_db_t *db,
     }
   }
 
-  {
-    rc = c_orm_hydrate_cache_row(db, meta, out_struct, &cached_row);
-    if (rc != C_ORM_OK)
-      return rc;
-
-    LOG_DEBUG("c_orm_hydrate_row: exit");
-    return rc;
+  rc = c_orm_hydrate_cache_row(db, meta, out_struct, &cached_row);
+  if (rc != C_ORM_OK) {
+    goto cleanup;
   }
+
+  LOG_DEBUG("c_orm_hydrate_row: exit");
+  return C_ORM_OK;
+
+cleanup:
+  api_row_cleanup_free(meta, out_struct);
+  return rc;
+}
+
+/**
+ * @brief Releases all elements and the data buffer of a `Generic_Array`.
+ * @param meta Table metadata for elements.
+ * @param arr Array container to clean up and reset.
+ * @return C_ORM_OK.
+ */
+static c_orm_error_t api_array_cleanup_free(const c_orm_table_meta_t *meta,
+                                            struct Generic_Array *arr) {
+  size_t j;
+  for (j = 0; j < arr->length; ++j) {
+    api_row_cleanup_free(meta, (char *)arr->data + (j * meta->struct_size));
+  }
+  c_orm_system_free(arr->data);
+  arr->data = NULL;
+  arr->length = 0;
+  arr->capacity = 0;
+  return C_ORM_OK;
 }
 
 /**
@@ -911,10 +1115,16 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_all(c_orm_db_t *db,
   }
 
   rc = c_orm_hydrate_all(db, query, meta, out_array);
-  if (rc != C_ORM_OK)
+  if (rc != C_ORM_OK) {
+    api_cached_stmt_cleanup_free(db, query);
     return rc;
+  }
+  rc = c_orm_finalize_cached(db, query);
+  if (rc != C_ORM_OK) {
+    api_array_cleanup_free(meta, (struct Generic_Array *)out_array);
+  }
   LOG_DEBUG("c_orm_find_all: exit");
-  return c_orm_finalize_cached(db, query);
+  return rc;
 }
 
 /**
@@ -994,8 +1204,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_by_composite_key(
   if (rc != C_ORM_OK) {
     goto comp_find_err;
   }
+  rc = c_orm_finalize_cached(db, query);
+  if (rc != C_ORM_OK) {
+    api_row_cleanup_free(meta, out_struct);
+  }
   LOG_DEBUG("c_orm_find_by_composite_key: exit");
-  return c_orm_finalize_cached(db, query);
+  return rc;
 
 comp_find_err: {
   c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
@@ -1336,8 +1550,12 @@ c_orm_find_by_id_int32(c_orm_db_t *db, const c_orm_table_meta_t *meta,
     LOG_DEBUG("c_orm_find_by_id_int32: exit");
     return rc;
   }
+  rc = c_orm_finalize_cached(db, query);
+  if (rc != C_ORM_OK) {
+    api_row_cleanup_free(meta, out_struct);
+  }
   LOG_DEBUG("c_orm_find_by_id_int32: exit");
-  return c_orm_finalize_cached(db, query);
+  return rc;
 }
 
 C_ORM_EXPORT c_orm_error_t
@@ -1386,7 +1604,11 @@ c_orm_find_by_id_decimal(c_orm_db_t *db, const c_orm_table_meta_t *meta,
   if (rc != C_ORM_OK) {
     goto dec_find_err;
   }
-  return c_orm_finalize_cached(db, query);
+  rc = c_orm_finalize_cached(db, query);
+  if (rc != C_ORM_OK) {
+    api_row_cleanup_free(meta, out_struct);
+  }
+  return rc;
 
 dec_find_err: {
   c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
@@ -1396,21 +1618,6 @@ dec_find_err: {
   return rc;
 }
 }
-
-/**
- * @brief Generic array layout matching cdd-c.
- * @var data Pointer to contiguous array elements.
- * @var length Current number of elements stored in the array.
- * @var capacity Total allocated capacity of the array.
- */
-struct Generic_Array {
-  /** @brief Pointer to contiguous array elements. */
-  void *data;
-  /** @brief Current number of elements stored in the array. */
-  size_t length;
-  /** @brief Total allocated capacity of the array. */
-  size_t capacity;
-};
 
 /**
  * @brief Find a single record by its primary key, and eager-load a specific
@@ -1726,63 +1933,52 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relation_int32(
     return rc;
   }
 
-  ctx = (c_orm_lazy_load_context_t *)(void *)((char *)out_struct +
-                                              rel->lazy_ctx_offset);
+  api_calc_rel_lazy_ctx(out_struct, rel, &ctx);
   target_data_ptr = (char *)out_struct + rel->data_offset;
 
   if (rel->type == C_ORM_RELATION_ONE_TO_ONE ||
       rel->type == C_ORM_RELATION_BELONGS_TO) {
+    *(void **)target_data_ptr = NULL;
     /* Check if LEFT JOIN succeeded (is the first column of the child NULL?) */
     rc = db->vtable->is_null(query, (int)meta->num_columns, &is_null);
     if (rc != C_ORM_OK) {
-      c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-      if (fin_rc != C_ORM_OK)
-        return fin_rc;
-      LOG_DEBUG("c_orm_find_with_relation_int32: exit");
-      return rc;
+      goto find_rel_cleanup;
     }
     if (!is_null) {
       void *new_struct = NULL;
       rc = c_orm_system_calloc(1, target_meta->struct_size, &new_struct);
       if (rc != C_ORM_OK) {
-        c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-        if (fin_rc != C_ORM_OK)
-          return fin_rc;
-        LOG_DEBUG("OOM");
-        return rc;
+        goto find_rel_cleanup;
       }
       rc = c_orm_hydrate_row_from(db, query, target_meta, new_struct,
                                   meta->num_columns);
       if (rc != C_ORM_OK) {
-        c_orm_error_t fin_rc;
         c_orm_system_free(new_struct);
-        *(void **)target_data_ptr = NULL;
-        fin_rc = c_orm_finalize_cached(db, query);
-        if (fin_rc != C_ORM_OK)
-          return fin_rc;
-        return rc;
+        goto find_rel_cleanup;
       }
       *(void **)target_data_ptr = new_struct;
-      ctx->is_loaded = 1;
+      if (ctx) {
+        ctx->is_loaded = 1;
+      }
     } else {
       /* No matching child record */
       *(void **)target_data_ptr = NULL;
-      ctx->is_loaded = 1; /* It's loaded, and there is none */
+      if (ctx) {
+        ctx->is_loaded = 1; /* It's loaded, and there is none */
+      }
     }
   } else if (rel->type == C_ORM_RELATION_ONE_TO_MANY) {
-    struct Generic_Array *arr = (struct Generic_Array *)target_data_ptr;
+    int is_inline = api_calc_rel_is_inline(rel);
+    struct Generic_Array *arr =
+        is_inline ? NULL : (struct Generic_Array *)target_data_ptr;
     size_t count = 0;
-    size_t cap = arr->capacity;
-    void *data = arr->data;
+    size_t cap = arr ? arr->capacity : 0;
+    void *data = arr ? arr->data : *(void **)target_data_ptr;
 
     do {
       rc = db->vtable->is_null(query, (int)meta->num_columns, &is_null);
       if (rc != C_ORM_OK) {
-        c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-        if (fin_rc != C_ORM_OK)
-          return fin_rc;
-        LOG_DEBUG("c_orm_find_with_relation_int32: exit");
-        return rc;
+        goto o2m_loop_err;
       }
       if (!is_null) {
         if (count >= cap) {
@@ -1791,11 +1987,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relation_int32(
           rc = c_orm_system_realloc(data, new_cap * target_meta->struct_size,
                                     &new_data);
           if (rc != C_ORM_OK) {
-            c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-            if (fin_rc != C_ORM_OK)
-              return fin_rc;
-            LOG_DEBUG("OOM");
-            return rc;
+            goto o2m_loop_err;
           }
           memset((char *)new_data + (cap * target_meta->struct_size), 0,
                  (new_cap - cap) * target_meta->struct_size);
@@ -1808,31 +2000,69 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relation_int32(
                                         (count * target_meta->struct_size),
                                     meta->num_columns);
         if (rc != C_ORM_OK) {
-          c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-          if (fin_rc != C_ORM_OK)
-            return fin_rc;
-          LOG_DEBUG("c_orm_find_with_relation_int32: exit");
-          return rc;
+          goto o2m_loop_err;
         }
         count++;
       }
       rc = db->vtable->step(query, &has_row);
       if (rc != C_ORM_OK) {
-        c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-        if (fin_rc != C_ORM_OK)
-          return fin_rc;
-        LOG_DEBUG("c_orm_find_with_relation_int32: exit");
-        return rc;
+        goto o2m_loop_err;
       }
     } while (has_row);
 
-    arr->data = data;
-    arr->length = count;
-    arr->capacity = cap;
-    ctx->is_loaded = 1;
+    if (arr) {
+      arr->data = data;
+      arr->length = count;
+      arr->capacity = cap;
+      if (ctx) {
+        ctx->is_loaded = 1;
+      }
+    } else {
+      *(void **)target_data_ptr = data;
+      *(size_t *)(void *)((char *)out_struct + rel->target_array_len_offset) =
+          count;
+    }
+    goto find_rel_done;
+
+  o2m_loop_err:
+    if (data) {
+      size_t j;
+      for (j = 0; j < count; ++j) {
+        api_row_cleanup_free(target_meta,
+                             (char *)data + (j * target_meta->struct_size));
+      }
+      c_orm_system_free(data);
+    }
+    if (arr) {
+      arr->data = NULL;
+      arr->length = 0;
+      arr->capacity = 0;
+    } else {
+      *(void **)target_data_ptr = NULL;
+      *(size_t *)(void *)((char *)out_struct + rel->target_array_len_offset) =
+          0;
+    }
+    goto find_rel_cleanup;
+  }
+
+find_rel_done:
+  rc = c_orm_finalize_cached(db, query);
+  if (rc != C_ORM_OK) {
+    api_single_rel_cleanup_free(out_struct, rel);
+    c_orm_columns_free(meta, out_struct);
   }
   LOG_DEBUG("c_orm_find_with_relation_int32: exit");
-  return c_orm_finalize_cached(db, query);
+  return rc;
+
+find_rel_cleanup: {
+  c_orm_error_t fin_rc;
+  c_orm_columns_free(meta, out_struct);
+  fin_rc = c_orm_finalize_cached(db, query);
+  if (fin_rc != C_ORM_OK)
+    return fin_rc;
+  LOG_DEBUG("c_orm_find_with_relation_int32: exit");
+  return rc;
+}
 }
 
 /**
@@ -1939,23 +2169,26 @@ c_orm_find_all_with_relation(c_orm_db_t *db, const c_orm_table_meta_t *meta,
   /* Initialize relation fields for all parents to empty/NULL */
   for (i = 0; i < parents_count; ++i) {
     void *parent_ptr = (char *)parents_data + (i * meta->struct_size);
-    void *context_ptr = (char *)parent_ptr + rel->struct_offset;
-    c_orm_lazy_load_context_t *ctx =
-        (c_orm_lazy_load_context_t *)(void *)((char *)context_ptr +
-                                              (rel->lazy_ctx_offset -
-                                               rel->struct_offset));
-    void *target_data_ptr =
-        (char *)context_ptr + (rel->data_offset - rel->struct_offset);
+    c_orm_lazy_load_context_t *ctx = NULL;
+    int has_ctx = api_calc_rel_lazy_ctx(parent_ptr, rel, &ctx);
+    int is_inline = api_calc_rel_is_inline(rel);
+    void *target_data_ptr = (char *)parent_ptr + rel->data_offset;
 
-    ctx->is_loaded = 1;
+    if (has_ctx) {
+      ctx->is_loaded = 1;
+    }
     if (rel->type == C_ORM_RELATION_ONE_TO_ONE ||
         rel->type == C_ORM_RELATION_BELONGS_TO) {
       *(void **)target_data_ptr = NULL;
-    } else {
+    } else if (!is_inline) {
       struct Generic_Array *arr = (struct Generic_Array *)target_data_ptr;
       arr->data = NULL;
       arr->length = 0;
       arr->capacity = 0;
+    } else {
+      *(void **)target_data_ptr = NULL;
+      *(size_t *)(void *)((char *)parent_ptr + rel->target_array_len_offset) =
+          0;
     }
   }
 
@@ -1970,46 +2203,41 @@ c_orm_find_all_with_relation(c_orm_db_t *db, const c_orm_table_meta_t *meta,
       if (actual_chunk > chunk_size)
         actual_chunk = chunk_size;
 
-      if ((rc = c_orm_string_builder_init(&sb)) != C_ORM_OK)
-        return rc;
+      query = NULL;
+      if ((rc = c_orm_string_builder_init(&sb)) != C_ORM_OK) {
+        goto cleanup_parents;
+      }
 
       if (rel->type == C_ORM_RELATION_MANY_TO_MANY) {
         const char *target_pk = NULL;
         size_t k;
         rc = c_orm_string_builder_append(sb, "SELECT c.*, j.");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, rel->join_local_key);
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, " FROM ");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, target_meta->name);
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, " c INNER JOIN ");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, rel->join_table);
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, " j ON c.");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         /* Find target PK for join */
         for (k = 0; k < target_meta->num_columns; ++k) {
@@ -2019,68 +2247,53 @@ c_orm_find_all_with_relation(c_orm_db_t *db, const c_orm_table_meta_t *meta,
           }
         }
         if (!target_pk) {
-          c_orm_string_builder_free(sb);
-          {
-            rc = C_ORM_ERROR_UNKNOWN;
-            LOG_DEBUG("c_orm_find_all_with_relation: exit");
-            return rc;
-          }
+          rc = C_ORM_ERROR_UNKNOWN;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, target_pk);
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, " = j.");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, rel->join_foreign_key);
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, " WHERE j.");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, rel->join_local_key);
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, " IN (");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
       } else {
         rc = c_orm_string_builder_append(sb, "SELECT * FROM ");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, target_meta->name);
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, " WHERE ");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, rel->foreign_key);
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, " IN (");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
       }
 
@@ -2088,59 +2301,47 @@ c_orm_find_all_with_relation(c_orm_db_t *db, const c_orm_table_meta_t *meta,
         if (i > 0) {
           rc = c_orm_string_builder_append(sb, ", ");
           if (rc != C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rc;
+            goto cleanup_parents;
           }
         }
         rc = c_orm_string_builder_append(sb, "?");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
       }
       rc = c_orm_string_builder_append(sb, ")");
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup_parents;
       }
 
       if (rel->custom_filter && rel->custom_filter[0]) {
         rc = c_orm_string_builder_append(sb, " AND ");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, rel->custom_filter);
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
       }
       if (rel->order_by && rel->order_by[0]) {
         rc = c_orm_string_builder_append(sb, " ORDER BY ");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
         rc = c_orm_string_builder_append(sb, rel->order_by);
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup_parents;
         }
       }
 
       if ((rc = c_orm_string_builder_get(sb, &sql)) != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup_parents;
       }
 
       rc = c_orm_prepare_cached(db, sql, &query);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        {
-          LOG_DEBUG("c_orm_find_all_with_relation: exit");
-          return rc;
-        }
+        goto cleanup_parents;
       }
 
       for (i = 0; i < actual_chunk; i++) {
@@ -2201,9 +2402,8 @@ c_orm_find_all_with_relation(c_orm_db_t *db, const c_orm_table_meta_t *meta,
         }
 
         if (parent_ptr) {
-          void *context_ptr = (char *)parent_ptr + rel->struct_offset;
-          void *target_data_ptr =
-              (char *)context_ptr + (rel->data_offset - rel->struct_offset);
+          int is_inline = api_calc_rel_is_inline(rel);
+          void *target_data_ptr = (char *)parent_ptr + rel->data_offset;
 
           switch (rel->type) {
           case C_ORM_RELATION_ONE_TO_ONE:
@@ -2225,35 +2425,60 @@ c_orm_find_all_with_relation(c_orm_db_t *db, const c_orm_table_meta_t *meta,
             break;
           }
           default: {
-            struct Generic_Array *arr = (struct Generic_Array *)target_data_ptr;
-            size_t count = arr->length;
-            size_t cap = arr->capacity;
-            void *data = arr->data;
+            if (!is_inline) {
+              struct Generic_Array *arr =
+                  (struct Generic_Array *)target_data_ptr;
+              size_t count = arr->length;
+              size_t cap = arr->capacity;
+              void *data = arr->data;
 
-            if (count >= cap) {
-              size_t new_cap = cap == 0 ? 4 : cap * 2;
+              if (count >= cap) {
+                size_t new_cap = cap == 0 ? 4 : cap * 2;
+                void *new_data = NULL;
+                rc = c_orm_system_realloc(
+                    data, new_cap * target_meta->struct_size, &new_data);
+                if (rc != C_ORM_OK) {
+                  goto rel_chunk_err;
+                }
+                memset((char *)new_data + (cap * target_meta->struct_size), 0,
+                       (new_cap - cap) * target_meta->struct_size);
+                data = new_data;
+                cap = new_cap;
+                arr->data = data;
+                arr->capacity = cap;
+              }
+
+              {
+                void *child_ptr =
+                    (char *)data + (count * target_meta->struct_size);
+                rc = c_orm_hydrate_row(db, query, target_meta, child_ptr);
+                if (rc != C_ORM_OK) {
+                  goto rel_chunk_err;
+                }
+                arr->length = count + 1;
+              }
+            } else {
+              size_t *len_ptr =
+                  (size_t *)(void *)((char *)parent_ptr +
+                                     rel->target_array_len_offset);
+              size_t count = *len_ptr;
+              void *data = *(void **)target_data_ptr;
               void *new_data = NULL;
               rc = c_orm_system_realloc(
-                  data, new_cap * target_meta->struct_size, &new_data);
+                  data, (count + 1) * target_meta->struct_size, &new_data);
               if (rc != C_ORM_OK) {
                 goto rel_chunk_err;
               }
-              memset((char *)new_data + (cap * target_meta->struct_size), 0,
-                     (new_cap - cap) * target_meta->struct_size);
-              data = new_data;
-              cap = new_cap;
-            }
-
-            {
-              void *child_ptr =
-                  (char *)data + (count * target_meta->struct_size);
-              rc = c_orm_hydrate_row(db, query, target_meta, child_ptr);
+              memset((char *)new_data + (count * target_meta->struct_size), 0,
+                     target_meta->struct_size);
+              *(void **)target_data_ptr = new_data;
+              rc = c_orm_hydrate_row(db, query, target_meta,
+                                     (char *)new_data +
+                                         (count * target_meta->struct_size));
               if (rc != C_ORM_OK) {
                 goto rel_chunk_err;
               }
-              arr->data = data;
-              arr->length = count + 1;
-              arr->capacity = cap;
+              *len_ptr = count + 1;
             }
             break;
           }
@@ -2267,9 +2492,10 @@ c_orm_find_all_with_relation(c_orm_db_t *db, const c_orm_table_meta_t *meta,
       }
       {
         c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
+        query = NULL;
         if (fin_rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return fin_rc;
+          rc = fin_rc;
+          goto cleanup_parents;
         }
       }
       c_orm_string_builder_free(sb);
@@ -2278,14 +2504,25 @@ c_orm_find_all_with_relation(c_orm_db_t *db, const c_orm_table_meta_t *meta,
       continue;
 
     rel_chunk_err: {
-      c_orm_error_t fin_rc;
+      c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
+      query = NULL;
+      if (fin_rc != C_ORM_OK) {
+        rc = fin_rc;
+      }
+    }
+    cleanup_parents:
       c_orm_string_builder_free(sb);
-      fin_rc = c_orm_finalize_cached(db, query);
-      if (fin_rc != C_ORM_OK)
-        return fin_rc;
+      for (i = 0; i < parents_count; ++i) {
+        void *p_ptr = (char *)parents_data + (i * meta->struct_size);
+        api_single_rel_cleanup_free(p_ptr, rel);
+        c_orm_columns_free(meta, p_ptr);
+      }
+      c_orm_system_free(out_arr->data);
+      out_arr->data = NULL;
+      out_arr->length = 0;
+      out_arr->capacity = 0;
       LOG_DEBUG("c_orm_find_all_with_relation: exit");
       return rc;
-    }
     }
   }
 
@@ -2396,8 +2633,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_hydrate_all(c_orm_db_t *db,
         c_orm_relations_free(meta, (char *)data + (j * meta->struct_size));
       }
       c_orm_system_free(data);
-      ((struct Generic_Array *)out_array)->data = NULL;
     }
+    arr->data = NULL;
+    arr->length = 0;
+    arr->capacity = 0;
     return rc;
   }
 }
@@ -2453,8 +2692,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relations_int32(
     c_orm_db_t *db, const c_orm_table_meta_t *meta, int32_t id_val,
     const char **relation_paths, size_t num_paths, void *out_struct) {
   c_orm_error_t rc;
-
   size_t i;
+  size_t r;
+  unsigned long preloaded_mask = 0UL;
   char first_rel[64];
 
   LOG_DEBUG("c_orm_find_with_relations_int32: entry");
@@ -2472,9 +2712,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relations_int32(
     return rc;
   }
 
+  for (r = 0; r < meta->num_relations; ++r) {
+    if (api_calc_rel_is_loaded(out_struct, &meta->relations[r])) {
+      preloaded_mask |= (1UL << r);
+    }
+  }
+
   /* Iterative lazy load to simulate eager mapping recursively */
-  /* Real eager load mapping via huge JOIN AST parsing would go here in Phase 6
-   */
   for (i = 0; i < num_paths; i++) {
     const char *path = relation_paths[i];
     const char *dot = strchr(path, '.');
@@ -2486,18 +2730,17 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relations_int32(
         len = sizeof(first_rel) - 1;
       rc = C_ORM_STRNCPY(first_rel, sizeof(first_rel), path, len);
       if (rc != C_ORM_OK)
-        return rc;
+        goto cleanup_with_rels;
       first_rel[len] = '\0';
     } else {
       rc = C_ORM_STRCPY(first_rel, sizeof(first_rel), path);
       if (rc != C_ORM_OK)
-        return rc;
+        goto cleanup_with_rels;
     }
 
     rc = c_orm_lazy_load(db, meta, out_struct, first_rel);
     if (rc != C_ORM_OK) {
-      LOG_DEBUG("c_orm_find_with_relations_int32: exit");
-      return rc;
+      goto cleanup_with_rels;
     }
 
     /* Handle deep nesting */
@@ -2505,27 +2748,19 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relations_int32(
       const char *nested_path = dot + 1;
       rc = find_relation_meta(meta, first_rel, &rel);
       if (rc != C_ORM_OK) {
-        LOG_DEBUG("c_orm_find_with_relations_int32: exit");
-        return rc;
+        goto cleanup_with_rels;
       }
       {
-        void *context_ptr = (char *)out_struct + rel->struct_offset;
-        void *target_data_ptr =
-            (char *)context_ptr + (rel->data_offset - rel->struct_offset);
+        void *target_data_ptr = (char *)out_struct + rel->data_offset;
 
         switch (rel->type) {
         case C_ORM_RELATION_ONE_TO_ONE:
         case C_ORM_RELATION_BELONGS_TO: {
           void *nested_obj = *(void **)target_data_ptr;
           if (nested_obj) {
-            /* Note: passing id_val here is wrong conceptually, but we actually
-             * just need to do lazy load on nested */
-            /* Since it's a proxy for eager load, we can recursively call lazy
-             * load */
             rc = c_orm_lazy_load(db, rel->target_meta, nested_obj, nested_path);
             if (rc != C_ORM_OK) {
-              LOG_DEBUG("c_orm_find_with_relations_int32: exit");
-              return rc;
+              goto cleanup_with_rels;
             }
           }
           break;
@@ -2538,8 +2773,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relations_int32(
                 (char *)arr->data + (j * rel->target_meta->struct_size);
             rc = c_orm_lazy_load(db, rel->target_meta, child_obj, nested_path);
             if (rc != C_ORM_OK) {
-              LOG_DEBUG("c_orm_find_with_relations_int32: exit");
-              return rc;
+              goto cleanup_with_rels;
             }
           }
           break;
@@ -2549,11 +2783,18 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relations_int32(
     }
   }
 
-  {
-    rc = C_ORM_OK;
-    LOG_DEBUG("c_orm_find_with_relations_int32: exit");
-    return rc;
+  LOG_DEBUG("c_orm_find_with_relations_int32: exit");
+  return C_ORM_OK;
+
+cleanup_with_rels:
+  for (r = 0; r < meta->num_relations; ++r) {
+    if ((preloaded_mask & (1UL << r)) == 0UL) {
+      api_single_rel_cleanup_free(out_struct, &meta->relations[r]);
+    }
   }
+  c_orm_columns_free(meta, out_struct);
+  LOG_DEBUG("c_orm_find_with_relations_int32: exit");
+  return rc;
 }
 
 /**
@@ -2590,84 +2831,106 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_all_with_relations(
   }
 
   arr = (struct Generic_Array *)out_array;
-  for (i = 0; i < arr->length; i++) {
-    void *parent_obj = (char *)arr->data + (i * meta->struct_size);
-    for (p = 0; p < num_paths; p++) {
-      const char *path = relation_paths[p];
-      const char *dot = strchr(path, '.');
-      char first_rel[64];
+  {
+    unsigned long row0_pre_mask = 0UL;
+    size_t r;
+    char cur_first_rel[64];
 
-      if (dot) {
-        size_t len = (size_t)(dot - path);
-        if (len >= sizeof(first_rel))
-          len = sizeof(first_rel) - 1;
-        rc = C_ORM_STRNCPY(first_rel, sizeof(first_rel), path, len);
-        if (rc != C_ORM_OK)
-          return rc;
-        first_rel[len] = '\0';
-      } else {
-        rc = C_ORM_STRCPY(first_rel, sizeof(first_rel), path);
-        if (rc != C_ORM_OK)
-          return rc;
-      }
-
-      rc = c_orm_lazy_load(db, meta, parent_obj, first_rel);
-      if (rc != C_ORM_OK) {
-        LOG_DEBUG("c_orm_find_all_with_relations: exit");
-        return rc;
-      }
-
-      if (dot) {
-        const char *nested_path = dot + 1;
-        const c_orm_relation_meta_t *rel = NULL;
-        rc = find_relation_meta(meta, first_rel, &rel);
-        if (rc != C_ORM_OK) {
-          LOG_DEBUG("c_orm_find_all_with_relations: exit");
-          return rc;
+    if (arr->length > 0) {
+      for (r = 0; r < meta->num_relations; ++r) {
+        if (api_calc_rel_is_loaded(arr->data, &meta->relations[r])) {
+          row0_pre_mask |= (1UL << r);
         }
-        {
-          void *context_ptr = (char *)parent_obj + rel->struct_offset;
-          void *target_data_ptr =
-              (char *)context_ptr + (rel->data_offset - rel->struct_offset);
+      }
+    }
 
-          switch (rel->type) {
-          case C_ORM_RELATION_ONE_TO_ONE:
-          case C_ORM_RELATION_BELONGS_TO: {
-            void *nested_obj = *(void **)target_data_ptr;
-            if (nested_obj) {
-              rc = c_orm_lazy_load(db, rel->target_meta, nested_obj,
-                                   nested_path);
-              if (rc != C_ORM_OK) {
-                LOG_DEBUG("c_orm_find_all_with_relations: exit");
-                return rc;
-              }
-            }
-            break;
+    for (i = 0; i < arr->length; i++) {
+      void *parent_obj = (char *)arr->data + (i * meta->struct_size);
+      for (p = 0; p < num_paths; p++) {
+        const char *path = relation_paths[p];
+        const char *dot = strchr(path, '.');
+
+        if (dot) {
+          size_t len = (size_t)(dot - path);
+          if (len >= sizeof(cur_first_rel))
+            len = sizeof(cur_first_rel) - 1;
+          rc = C_ORM_STRNCPY(cur_first_rel, sizeof(cur_first_rel), path, len);
+          if (rc != C_ORM_OK)
+            goto cleanup_all_with_rels;
+          cur_first_rel[len] = '\0';
+        } else {
+          rc = C_ORM_STRCPY(cur_first_rel, sizeof(cur_first_rel), path);
+          if (rc != C_ORM_OK)
+            goto cleanup_all_with_rels;
+        }
+
+        rc = c_orm_lazy_load(db, meta, parent_obj, cur_first_rel);
+        if (rc != C_ORM_OK) {
+          goto cleanup_all_with_rels;
+        }
+
+        if (dot) {
+          const char *nested_path = dot + 1;
+          const c_orm_relation_meta_t *rel = NULL;
+          rc = find_relation_meta(meta, cur_first_rel, &rel);
+          if (rc != C_ORM_OK) {
+            goto cleanup_all_with_rels;
           }
-          default: {
-            struct Generic_Array *child_arr =
-                (struct Generic_Array *)target_data_ptr;
-            size_t j;
-            for (j = 0; j < child_arr->length; j++) {
-              void *child_obj =
-                  (char *)child_arr->data + (j * rel->target_meta->struct_size);
-              rc =
-                  c_orm_lazy_load(db, rel->target_meta, child_obj, nested_path);
-              if (rc != C_ORM_OK) {
-                LOG_DEBUG("c_orm_find_all_with_relations: exit");
-                return rc;
+          {
+            void *target_data_ptr = (char *)parent_obj + rel->data_offset;
+
+            switch (rel->type) {
+            case C_ORM_RELATION_ONE_TO_ONE:
+            case C_ORM_RELATION_BELONGS_TO: {
+              void *nested_obj = *(void **)target_data_ptr;
+              if (nested_obj) {
+                rc = c_orm_lazy_load(db, rel->target_meta, nested_obj,
+                                     nested_path);
+                if (rc != C_ORM_OK) {
+                  goto cleanup_all_with_rels;
+                }
               }
+              break;
             }
-            break;
-          }
+            default: {
+              struct Generic_Array *child_arr =
+                  (struct Generic_Array *)target_data_ptr;
+              size_t j;
+              for (j = 0; j < child_arr->length; j++) {
+                void *child_obj = (char *)child_arr->data +
+                                  (j * rel->target_meta->struct_size);
+                rc = c_orm_lazy_load(db, rel->target_meta, child_obj,
+                                     nested_path);
+                if (rc != C_ORM_OK) {
+                  goto cleanup_all_with_rels;
+                }
+              }
+              break;
+            }
+            }
           }
         }
       }
     }
-  }
 
-  {
-    rc = C_ORM_OK;
+    LOG_DEBUG("c_orm_find_all_with_relations: exit");
+    return C_ORM_OK;
+
+  cleanup_all_with_rels:
+    for (i = 0; i < arr->length; ++i) {
+      void *p_obj = (char *)arr->data + (i * meta->struct_size);
+      unsigned long pmask = (i == 0U) ? row0_pre_mask : 0UL;
+      for (r = 0; r < meta->num_relations; ++r) {
+        if ((pmask & (1UL << r)) == 0UL) {
+          api_single_rel_cleanup_free(p_obj, &meta->relations[r]);
+        }
+      }
+      c_orm_columns_free(meta, p_obj);
+    }
+    c_orm_system_free(arr->data);
+    arr->data = NULL;
+    arr->length = 0;
+    arr->capacity = 0;
     LOG_DEBUG("c_orm_find_all_with_relations: exit");
     return rc;
   }
@@ -2889,10 +3152,15 @@ static int api_calc_try_get_int(const c_orm_table_meta_t *meta,
  */
 static int api_calc_try_alloc_uuid(char **out_uuid) {
   *out_uuid = NULL;
-  return (c_orm_system_malloc(37, (void **)out_uuid) == C_ORM_OK &&
-          c_orm_uuid_v4(*out_uuid) == C_ORM_OK)
-             ? 1
-             : 0;
+  if (c_orm_system_malloc(37, (void **)out_uuid) != C_ORM_OK) {
+    return 0;
+  }
+  if (c_orm_uuid_v4(*out_uuid) != C_ORM_OK) {
+    c_orm_system_free(*out_uuid);
+    *out_uuid = NULL;
+    return 0;
+  }
+  return 1;
 }
 
 /**
@@ -3015,7 +3283,8 @@ static c_orm_error_t bind_single_col(c_orm_db_t *db, c_orm_query_t *query,
                                  blob_val->size);
   }
 
-  if (col->is_nullable) {
+  if (col->is_nullable && col->type != C_ORM_TYPE_POINT &&
+      col->type != C_ORM_TYPE_POLYGON) {
     const void *ptr_val = *(const void *const *)field_ptr;
     if (!ptr_val) {
       return db->vtable->bind_null(query, (*bind_idx)++);
@@ -3779,7 +4048,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_batch_ext(
 
   rc = c_orm_transaction_commit(db);
   if (rc != C_ORM_OK)
-    return rc;
+    return rollback_preserve_error(db, rc);
 
   {
     LOG_DEBUG("c_orm_insert_batch_ext: exit");
@@ -4032,11 +4301,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_iterator_next(struct c_orm_iterator *iter,
 
   *out_num_fetched = 0;
 
-  for (count = 0; count < iter->chunk_size; count++) {
+  while (count < iter->chunk_size) {
     rc = iter->db->vtable->step(iter->query, &has_row);
     if (rc != C_ORM_OK) {
-      LOG_DEBUG("c_orm_iterator_next: exit");
-      return rc;
+      goto iter_cleanup_err;
     }
     if (!has_row)
       break;
@@ -4049,20 +4317,27 @@ C_ORM_EXPORT c_orm_error_t c_orm_iterator_next(struct c_orm_iterator *iter,
                                (count * iter->meta->struct_size));
     if (rc != C_ORM_OK) {
       if (rc == C_ORM_ERROR_EXPIRED) {
-        count--;
         continue;
       }
-      LOG_DEBUG("c_orm_iterator_next: exit");
-      return rc;
+      goto iter_cleanup_err;
     }
+    count++;
   }
 
   *out_num_fetched = count;
-  {
-    rc = C_ORM_OK;
-    LOG_DEBUG("c_orm_iterator_next: exit");
-    return rc;
+  LOG_DEBUG("c_orm_iterator_next: exit");
+  return C_ORM_OK;
+
+iter_cleanup_err: {
+  size_t j;
+  for (j = 0; j < count; ++j) {
+    void *elem = (char *)out_array + (j * iter->meta->struct_size);
+    api_row_cleanup_free(iter->meta, elem);
+    memset(elem, 0, iter->meta->struct_size);
   }
+  LOG_DEBUG("c_orm_iterator_next: exit");
+  return rc;
+}
 }
 
 /**
@@ -5447,7 +5722,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_delete_batch(c_orm_db_t *db,
 
   rc = c_orm_transaction_commit(db);
   if (rc != C_ORM_OK)
-    return rc;
+    return rollback_preserve_error(db, rc);
 
   {
     LOG_DEBUG("c_orm_delete_batch: exit");
@@ -5742,7 +6017,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_update_batch(c_orm_db_t *db,
 
   rc = c_orm_transaction_commit(db);
   if (rc != C_ORM_OK)
-    return rc;
+    return rollback_preserve_error(db, rc);
 
   {
     LOG_DEBUG("c_orm_update_batch: exit");
@@ -6320,8 +6595,12 @@ c_orm_find_by_id_string(c_orm_db_t *db, const c_orm_table_meta_t *meta,
       return fin_rc;
     return rc;
   }
+  rc = c_orm_finalize_cached(db, query);
+  if (rc != C_ORM_OK) {
+    api_row_cleanup_free(meta, out_struct);
+  }
   LOG_DEBUG("c_orm_find_by_id_string: exit");
-  return c_orm_finalize_cached(db, query);
+  return rc;
 }
 
 /**
@@ -6393,8 +6672,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_for_update_by_id_int32(
       return fin_rc;
     return rc;
   }
+  rc = c_orm_finalize_cached(db, query);
+  if (rc != C_ORM_OK) {
+    api_row_cleanup_free(meta, out_struct);
+  }
   LOG_DEBUG("c_orm_find_for_update_by_id_int32: exit");
-  return c_orm_finalize_cached(db, query);
+  return rc;
 }
 
 /**
@@ -6465,8 +6748,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_for_update_by_id_string(
       return fin_rc;
     return rc;
   }
+  rc = c_orm_finalize_cached(db, query);
+  if (rc != C_ORM_OK) {
+    api_row_cleanup_free(meta, out_struct);
+  }
   LOG_DEBUG("c_orm_find_for_update_by_id_string: exit");
-  return c_orm_finalize_cached(db, query);
+  return rc;
 }
 
 /**
@@ -6617,8 +6904,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_one_by_string(
       return fin_rc;
     return rc;
   }
+  rc = c_orm_finalize_cached(db, query);
+  if (rc != C_ORM_OK) {
+    api_row_cleanup_free(meta, out_struct);
+  }
   LOG_DEBUG("c_orm_find_one_by_string: exit");
-  return c_orm_finalize_cached(db, query);
+  return rc;
 }
 
 /**
@@ -7071,6 +7362,7 @@ c_orm_hydrate_abstract_all(c_orm_db_t *db, c_orm_query_t *query,
 
     rc = db->vtable->step(query, &has_row);
     if (rc != C_ORM_OK) {
+      c_orm_abstract_free(arr);
       return rc;
     }
     if (!has_row) {
@@ -7079,12 +7371,14 @@ c_orm_hydrate_abstract_all(c_orm_db_t *db, c_orm_query_t *query,
 
     rc = c_orm_hydrate_abstract_row(db, query, &row);
     if (rc != C_ORM_OK) {
+      c_orm_abstract_free(arr);
       return rc;
     }
 
     rc = cdd_c_abstract_struct_array_append(arr, &row);
     if (rc != C_ORM_OK) {
       cdd_c_abstract_struct_free(&row);
+      c_orm_abstract_free(arr);
       return rc;
     }
   }
@@ -7130,6 +7424,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_select_raw(c_orm_db_t *db, const char *sql,
   }
   fin_rc = c_orm_finalize_cached(db, query);
   if (fin_rc != C_ORM_OK) {
+    api_array_cleanup_free(meta, (struct Generic_Array *)out_array);
     return fin_rc;
   }
   LOG_DEBUG("c_orm_select_raw: exit");
@@ -7173,6 +7468,7 @@ c_orm_find_all_abstract(c_orm_db_t *db, const char *sql,
   }
   fin_rc = c_orm_finalize_cached(db, query);
   if (fin_rc != C_ORM_OK) {
+    c_orm_abstract_free(out_array);
     return fin_rc;
   }
   LOG_DEBUG("c_orm_find_all_abstract: exit");
@@ -7289,8 +7585,14 @@ c_orm_get_field_value(const c_orm_table_meta_t *meta, const void *obj,
 
   field_ptr = (const char *)obj + col->offset;
   if (col->type == C_ORM_TYPE_CHAR_FIXED && col->fixed_length > 0) {
+    char *s_dup = NULL;
+    rc = c_orm_strdup((const char *)field_ptr, &s_dup);
+    if (rc != C_ORM_OK) {
+      return rc;
+    }
+    out_variant->value.s_val = s_dup;
     out_variant->type = CDD_C_VARIANT_TYPE_STRING;
-    return c_orm_strdup((const char *)field_ptr, &out_variant->value.s_val);
+    return C_ORM_OK;
   }
   switch (col->type) {
   case C_ORM_TYPE_CHAR_FIXED:
@@ -7304,12 +7606,18 @@ c_orm_get_field_value(const c_orm_table_meta_t *meta, const void *obj,
   case C_ORM_TYPE_GRAPHIC:
   case C_ORM_TYPE_VARGRAPHIC: {
     const char *s = *(const char *const *)field_ptr;
+    char *s_dup = NULL;
     if (!s) {
       out_variant->type = CDD_C_VARIANT_TYPE_NULL;
       return C_ORM_OK;
     }
+    rc = c_orm_strdup(s, &s_dup);
+    if (rc != C_ORM_OK) {
+      return rc;
+    }
+    out_variant->value.s_val = s_dup;
     out_variant->type = CDD_C_VARIANT_TYPE_STRING;
-    return c_orm_strdup(s, &out_variant->value.s_val);
+    return C_ORM_OK;
   }
   case C_ORM_TYPE_BLOB:
   case C_ORM_TYPE_VARBINARY: {
@@ -7331,7 +7639,8 @@ c_orm_get_field_value(const c_orm_table_meta_t *meta, const void *obj,
     break;
   }
 
-  if (col->is_nullable) {
+  if (col->is_nullable && col->type != C_ORM_TYPE_POINT &&
+      col->type != C_ORM_TYPE_POLYGON) {
     const void *p = *(const void *const *)field_ptr;
     if (!p) {
       out_variant->type = CDD_C_VARIANT_TYPE_NULL;
@@ -7482,7 +7791,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_set_field_value(
   default:
     break;
   }
-  if (col->is_nullable) {
+  if (col->is_nullable && col->type != C_ORM_TYPE_POINT &&
+      col->type != C_ORM_TYPE_POLYGON) {
     void **pptr = (void **)field_ptr;
     if (in_variant->type == CDD_C_VARIANT_TYPE_NULL) {
       if (*pptr) {
@@ -7491,79 +7801,99 @@ C_ORM_EXPORT c_orm_error_t c_orm_set_field_value(
       }
       return C_ORM_OK;
     }
-    if (!*pptr) {
-      rc = c_orm_system_calloc(
-          1,
-          sizeof(double) > sizeof(int64_t) ? sizeof(double) : sizeof(int64_t),
-          pptr);
-      if (rc != C_ORM_OK) {
-        return rc;
-      }
-    }
-    field_ptr = *pptr;
   } else if (in_variant->type == CDD_C_VARIANT_TYPE_NULL) {
     return C_ORM_OK;
   }
 
-  switch (col->type) {
-  case C_ORM_TYPE_INT32: {
-    if (in_variant->type != CDD_C_VARIANT_TYPE_INT) {
+  {
+    int32_t v_i32 = 0;
+    int64_t v_i64 = 0;
+    unsigned char v_bool = 0;
+    float v_f32 = 0.0f;
+    double v_f64 = 0.0;
+    c_orm_decimal_t v_dec;
+    const void *src_val = NULL;
+    size_t val_sz = 0;
+
+    switch (col->type) {
+    case C_ORM_TYPE_INT32:
+      if (in_variant->type != CDD_C_VARIANT_TYPE_INT) {
+        return C_ORM_ERROR_TYPE_MISMATCH;
+      }
+      v_i32 = (int32_t)in_variant->value.i_val;
+      src_val = &v_i32;
+      val_sz = sizeof(int32_t);
+      break;
+    case C_ORM_TYPE_INT64:
+      if (in_variant->type != CDD_C_VARIANT_TYPE_INT) {
+        return C_ORM_ERROR_TYPE_MISMATCH;
+      }
+      v_i64 = (int64_t)in_variant->value.i_val;
+      src_val = &v_i64;
+      val_sz = sizeof(int64_t);
+      break;
+    case C_ORM_TYPE_BOOL:
+      if (in_variant->type != CDD_C_VARIANT_TYPE_INT) {
+        return C_ORM_ERROR_TYPE_MISMATCH;
+      }
+      v_bool = (unsigned char)(in_variant->value.i_val != 0 ? 1 : 0);
+      src_val = &v_bool;
+      val_sz = sizeof(unsigned char);
+      break;
+    case C_ORM_TYPE_FLOAT:
+      if (in_variant->type == CDD_C_VARIANT_TYPE_FLOAT) {
+        v_f32 = (float)in_variant->value.f_val;
+      } else if (in_variant->type == CDD_C_VARIANT_TYPE_INT) {
+        v_f32 = (float)in_variant->value.i_val;
+      } else {
+        return C_ORM_ERROR_TYPE_MISMATCH;
+      }
+      src_val = &v_f32;
+      val_sz = sizeof(float);
+      break;
+    case C_ORM_TYPE_DOUBLE:
+      if (in_variant->type == CDD_C_VARIANT_TYPE_FLOAT) {
+        v_f64 = in_variant->value.f_val;
+      } else if (in_variant->type == CDD_C_VARIANT_TYPE_INT) {
+        v_f64 = (double)in_variant->value.i_val;
+      } else {
+        return C_ORM_ERROR_TYPE_MISMATCH;
+      }
+      src_val = &v_f64;
+      val_sz = sizeof(double);
+      break;
+    case C_ORM_TYPE_DECIMAL:
+    case C_ORM_TYPE_DECFLOAT:
+      if (in_variant->type == CDD_C_VARIANT_TYPE_DECIMAL) {
+        v_dec = in_variant->value.d_val;
+      } else if (in_variant->type == CDD_C_VARIANT_TYPE_STRING &&
+                 in_variant->value.s_val) {
+        rc = c_orm_decimal_from_str(in_variant->value.s_val, &v_dec);
+        if (rc != C_ORM_OK) {
+          return rc;
+        }
+      } else {
+        return C_ORM_ERROR_TYPE_MISMATCH;
+      }
+      src_val = &v_dec;
+      val_sz = sizeof(c_orm_decimal_t);
+      break;
+    default:
       return C_ORM_ERROR_TYPE_MISMATCH;
     }
-    *(int32_t *)field_ptr = (int32_t)in_variant->value.i_val;
+
+    if (col->is_nullable) {
+      void **pptr = (void **)field_ptr;
+      if (!*pptr) {
+        rc = c_orm_system_calloc(1, val_sz, pptr);
+        if (rc != C_ORM_OK) {
+          return rc;
+        }
+      }
+      field_ptr = *pptr;
+    }
+    memcpy(field_ptr, src_val, val_sz);
     return C_ORM_OK;
-  }
-  case C_ORM_TYPE_INT64: {
-    if (in_variant->type != CDD_C_VARIANT_TYPE_INT) {
-      return C_ORM_ERROR_TYPE_MISMATCH;
-    }
-    *(int64_t *)field_ptr = (int64_t)in_variant->value.i_val;
-    return C_ORM_OK;
-  }
-  case C_ORM_TYPE_BOOL: {
-    if (in_variant->type != CDD_C_VARIANT_TYPE_INT) {
-      return C_ORM_ERROR_TYPE_MISMATCH;
-    }
-    *(unsigned char *)field_ptr =
-        (unsigned char)(in_variant->value.i_val != 0 ? 1 : 0);
-    return C_ORM_OK;
-  }
-  case C_ORM_TYPE_FLOAT: {
-    if (in_variant->type == CDD_C_VARIANT_TYPE_FLOAT) {
-      *(float *)field_ptr = (float)in_variant->value.f_val;
-    } else if (in_variant->type == CDD_C_VARIANT_TYPE_INT) {
-      *(float *)field_ptr = (float)in_variant->value.i_val;
-    } else {
-      return C_ORM_ERROR_TYPE_MISMATCH;
-    }
-    return C_ORM_OK;
-  }
-  case C_ORM_TYPE_DOUBLE: {
-    if (in_variant->type == CDD_C_VARIANT_TYPE_FLOAT) {
-      *(double *)field_ptr = in_variant->value.f_val;
-    } else if (in_variant->type == CDD_C_VARIANT_TYPE_INT) {
-      *(double *)field_ptr = (double)in_variant->value.i_val;
-    } else {
-      return C_ORM_ERROR_TYPE_MISMATCH;
-    }
-    return C_ORM_OK;
-  }
-  case C_ORM_TYPE_DECIMAL:
-  case C_ORM_TYPE_DECFLOAT: {
-    if (in_variant->type == CDD_C_VARIANT_TYPE_DECIMAL) {
-      *(c_orm_decimal_t *)field_ptr = in_variant->value.d_val;
-      return C_ORM_OK;
-    }
-    if (in_variant->type == CDD_C_VARIANT_TYPE_STRING &&
-        in_variant->value.s_val) {
-      return c_orm_decimal_from_str(in_variant->value.s_val,
-                                    (c_orm_decimal_t *)field_ptr);
-    }
-    return C_ORM_ERROR_TYPE_MISMATCH;
-  }
-  default: {
-    return C_ORM_ERROR_TYPE_MISMATCH;
-  }
   }
 }
 
@@ -7751,7 +8081,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_deep_free(const struct cdd_c_meta *meta,
   }
   for (i = 0; i < meta->num_props; i++) {
     const cdd_c_prop_meta_t *prop = &meta->props[i];
-    if (prop->type && strstr(prop->type, "*")) {
+    if (!prop->type) {
+      continue;
+    }
+    if (strstr(prop->type, "*")) {
       void *ptr_loc = NULL;
       memcpy(&ptr_loc, (char *)obj + prop->offset, sizeof(ptr_loc));
       if (ptr_loc) {
@@ -7759,10 +8092,37 @@ C_ORM_EXPORT c_orm_error_t c_orm_deep_free(const struct cdd_c_meta *meta,
         c_orm_system_free(ptr_loc);
         memcpy((char *)obj + prop->offset, &zero_ptr, sizeof(zero_ptr));
       }
+    } else if (strcmp(prop->type, "c_orm_blob_t") == 0) {
+      c_orm_blob_t *b = (c_orm_blob_t *)(void *)((char *)obj + prop->offset);
+      c_orm_system_free(b->data);
+      b->data = NULL;
+      b->size = 0;
+    } else if (strcmp(prop->type, "c_orm_polygon_t") == 0) {
+      c_orm_polygon_t *poly =
+          (c_orm_polygon_t *)(void *)((char *)obj + prop->offset);
+      c_orm_system_free(poly->points);
+      poly->points = NULL;
+      poly->num_points = 0;
     }
   }
   LOG_DEBUG("c_orm_deep_free: exit");
   return C_ORM_OK;
+}
+
+/**
+ * @brief Computes scalar allocation size for a pointer property in
+ * `c_orm_deep_copy`.
+ * @param type_str Property type string.
+ * @return Element byte size.
+ */
+static size_t api_calc_deep_copy_ptr_size(const char *type_str) {
+  if (strstr(type_str, "c_orm_decimal_t") != NULL) {
+    return sizeof(c_orm_decimal_t);
+  }
+  if (strstr(type_str, "double") != NULL) {
+    return sizeof(double);
+  }
+  return sizeof(int);
 }
 
 /**
@@ -7782,18 +8142,36 @@ C_ORM_EXPORT c_orm_error_t c_orm_deep_copy(const struct cdd_c_meta *meta,
   if (!meta || !dest || !src) {
     return C_ORM_ERROR_MEMORY;
   }
+  if (dest == src) {
+    return C_ORM_OK;
+  }
   memcpy(dest, src, meta->size);
   for (i = 0; i < meta->num_props; i++) {
     const cdd_c_prop_meta_t *prop = &meta->props[i];
-    if (prop->type && strstr(prop->type, "*")) {
+    if (!prop->type) {
+      continue;
+    }
+    if (strstr(prop->type, "*")) {
       void *zero_ptr = NULL;
       memcpy((char *)dest + prop->offset, &zero_ptr, sizeof(zero_ptr));
+    } else if (strcmp(prop->type, "c_orm_blob_t") == 0) {
+      c_orm_blob_t *db = (c_orm_blob_t *)(void *)((char *)dest + prop->offset);
+      db->data = NULL;
+      db->size = 0;
+    } else if (strcmp(prop->type, "c_orm_polygon_t") == 0) {
+      c_orm_polygon_t *dp =
+          (c_orm_polygon_t *)(void *)((char *)dest + prop->offset);
+      dp->points = NULL;
+      dp->num_points = 0;
     }
   }
 
   for (i = 0; i < meta->num_props; i++) {
     const cdd_c_prop_meta_t *prop = &meta->props[i];
-    if (prop->type && strstr(prop->type, "*")) {
+    if (!prop->type) {
+      continue;
+    }
+    if (strstr(prop->type, "*")) {
       void *src_ptr_loc = NULL;
       void *dest_ptr_loc = NULL;
       memcpy(&src_ptr_loc, (const char *)src + prop->offset,
@@ -7815,8 +8193,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_deep_copy(const struct cdd_c_meta *meta,
           }
           dest_ptr_loc = dup;
         } else {
-          size_t elem_sz = sizeof(int64_t) > sizeof(double) ? sizeof(int64_t)
-                                                            : sizeof(double);
+          size_t elem_sz = api_calc_deep_copy_ptr_size(prop->type);
           rc = c_orm_system_malloc(elem_sz, &dest_ptr_loc);
           if (rc != C_ORM_OK) {
             c_orm_deep_free(meta, dest);
@@ -7826,6 +8203,36 @@ C_ORM_EXPORT c_orm_error_t c_orm_deep_copy(const struct cdd_c_meta *meta,
         }
         memcpy((char *)dest + prop->offset, &dest_ptr_loc,
                sizeof(dest_ptr_loc));
+      }
+    } else if (strcmp(prop->type, "c_orm_blob_t") == 0) {
+      const c_orm_blob_t *sb =
+          (const c_orm_blob_t *)(const void *)((const char *)src +
+                                               prop->offset);
+      c_orm_blob_t *db = (c_orm_blob_t *)(void *)((char *)dest + prop->offset);
+      if (sb->data && sb->size > 0) {
+        rc = c_orm_system_malloc(sb->size, &db->data);
+        if (rc != C_ORM_OK) {
+          c_orm_deep_free(meta, dest);
+          return rc;
+        }
+        memcpy(db->data, sb->data, sb->size);
+        db->size = sb->size;
+      }
+    } else if (strcmp(prop->type, "c_orm_polygon_t") == 0) {
+      const c_orm_polygon_t *sp =
+          (const c_orm_polygon_t *)(const void *)((const char *)src +
+                                                  prop->offset);
+      c_orm_polygon_t *dp =
+          (c_orm_polygon_t *)(void *)((char *)dest + prop->offset);
+      if (sp->points && sp->num_points > 0) {
+        size_t pbytes = sp->num_points * sizeof(c_orm_point_t);
+        rc = c_orm_system_malloc(pbytes, (void **)&dp->points);
+        if (rc != C_ORM_OK) {
+          c_orm_deep_free(meta, dest);
+          return rc;
+        }
+        memcpy(dp->points, sp->points, pbytes);
+        dp->num_points = sp->num_points;
       }
     }
   }
@@ -7864,8 +8271,6 @@ C_ORM_EXPORT c_orm_error_t c_orm_identity_map_init(c_orm_identity_map_t *map) {
  * @return C_ORM_OK on success.
  */
 C_ORM_EXPORT c_orm_error_t c_orm_identity_map_free(c_orm_identity_map_t *map) {
-  c_orm_error_t rc;
-
   c_orm_identity_bucket_t *curr_bucket;
   c_orm_identity_bucket_t *next_bucket;
   size_t i;
@@ -7873,9 +8278,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_identity_map_free(c_orm_identity_map_t *map) {
   LOG_DEBUG("c_orm_identity_map_free: entry");
   if (!map) {
     LOG_DEBUG("c_orm_identity_map_free: OOM");
-    rc = C_ORM_ERROR_MEMORY;
     LOG_DEBUG("c_orm_identity_map_free: exit");
-    return rc;
+    return C_ORM_ERROR_MEMORY;
   }
 
   curr_bucket = map->buckets;
@@ -7899,11 +8303,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_identity_map_free(c_orm_identity_map_t *map) {
     curr_bucket = next_bucket;
   }
   map->buckets = NULL;
-  {
-    rc = C_ORM_OK;
-    LOG_DEBUG("c_orm_identity_map_free: exit");
-    return rc;
-  }
+  LOG_DEBUG("c_orm_identity_map_free: exit");
+  return C_ORM_OK;
 }
 
 /**
@@ -8176,6 +8577,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_resolve_n_plus_one(
   int is_pg;
   int bind_idx = 1;
   int has_row = 0;
+  int any_attached = 0;
   c_orm_string_builder_t *sb = NULL;
   const char *sql_str = NULL;
   c_orm_query_t *query = NULL;
@@ -8275,12 +8677,6 @@ C_ORM_EXPORT c_orm_error_t c_orm_resolve_n_plus_one(
   for (i = 0; i < parent_arr->length; ++i) {
     const void *p_obj =
         (const char *)parent_arr->data + (i * meta->struct_size);
-    void *ctx_base = (void *)(size_t)((const char *)p_obj + rel->struct_offset);
-    c_orm_lazy_load_context_t *lctx =
-        (c_orm_lazy_load_context_t *)(void *)((char *)ctx_base +
-                                              (rel->lazy_ctx_offset -
-                                               rel->struct_offset));
-    lctx->is_loaded = 1;
     rc = bind_single_col(db, query, parent_key_col, p_obj, &bind_idx);
     if (rc != C_ORM_OK) {
       goto resolve_err;
@@ -8310,7 +8706,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_resolve_n_plus_one(
     rc = c_orm_get_field_value(rel->target_meta, child_buf, rel->foreign_key,
                                &child_fk);
     if (rc != C_ORM_OK) {
-      c_orm_columns_free(rel->target_meta, child_buf);
+      api_row_cleanup_free(rel->target_meta, child_buf);
       goto resolve_err;
     }
     for (i = 0; i < parent_arr->length && !attached; ++i) {
@@ -8319,28 +8715,27 @@ C_ORM_EXPORT c_orm_error_t c_orm_resolve_n_plus_one(
       int eq = 0;
       rc = c_orm_get_field_value(meta, p_obj, rel->local_key, &p_pk);
       if (rc != C_ORM_OK) {
-        c_orm_columns_free(rel->target_meta, child_buf);
+        api_row_cleanup_free(rel->target_meta, child_buf);
         cdd_c_variant_free(&child_fk);
         goto resolve_err;
       }
       eq = api_calc_variant_eq(&p_pk, &child_fk);
       cdd_c_variant_free(&p_pk);
       if (eq) {
-        void *ctx_base = (char *)p_obj + rel->struct_offset;
-        void *data_ptr =
-            (char *)ctx_base + (rel->data_offset - rel->struct_offset);
+        void *data_ptr = (char *)p_obj + rel->data_offset;
         if (rel->type == C_ORM_RELATION_ONE_TO_ONE) {
           void *slot = NULL;
           if (!*(void **)data_ptr) {
             rc = c_orm_system_malloc(rel->target_meta->struct_size, &slot);
             if (rc != C_ORM_OK) {
-              c_orm_columns_free(rel->target_meta, child_buf);
+              api_row_cleanup_free(rel->target_meta, child_buf);
               cdd_c_variant_free(&child_fk);
               goto resolve_err;
             }
             memcpy(slot, child_buf, rel->target_meta->struct_size);
             *(void **)data_ptr = slot;
             attached = 1;
+            any_attached = 1;
           }
         } else {
           struct Generic_Array *carr = (struct Generic_Array *)data_ptr;
@@ -8351,7 +8746,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_resolve_n_plus_one(
                                       new_cap * rel->target_meta->struct_size,
                                       &new_items);
             if (rc != C_ORM_OK) {
-              c_orm_columns_free(rel->target_meta, child_buf);
+              api_row_cleanup_free(rel->target_meta, child_buf);
               cdd_c_variant_free(&child_fk);
               goto resolve_err;
             }
@@ -8363,29 +8758,64 @@ C_ORM_EXPORT c_orm_error_t c_orm_resolve_n_plus_one(
                  child_buf, rel->target_meta->struct_size);
           carr->length++;
           attached = 1;
+          any_attached = 1;
         }
       }
     }
     if (!attached) {
-      c_orm_columns_free(rel->target_meta, child_buf);
+      api_row_cleanup_free(rel->target_meta, child_buf);
     }
     cdd_c_variant_free(&child_fk);
   }
 
   c_orm_system_free(child_buf);
-  return c_orm_finalize_cached(db, query);
+  child_buf = NULL;
+  rc = c_orm_finalize_cached(db, query);
+  query = NULL;
+  if (rc != C_ORM_OK) {
+    goto resolve_cleanup_attached;
+  }
+  for (i = 0; i < parent_arr->length; ++i) {
+    void *p_obj = (char *)parent_arr->data + (i * meta->struct_size);
+    c_orm_lazy_load_context_t *lctx = NULL;
+    if (api_calc_rel_lazy_ctx(p_obj, rel, &lctx)) {
+      lctx->is_loaded = 1;
+    }
+  }
+  return C_ORM_OK;
 
 resolve_err: {
   c_orm_error_t fin_rc;
-  if (child_buf) {
-    c_orm_system_free(child_buf);
-  }
+  c_orm_system_free(child_buf);
   fin_rc = c_orm_finalize_cached(db, query);
   if (fin_rc != C_ORM_OK) {
-    return fin_rc;
+    rc = fin_rc;
+  }
+}
+resolve_cleanup_attached:
+  if (any_attached) {
+    for (i = 0; i < parent_arr->length; ++i) {
+      void *p_obj = (char *)parent_arr->data + (i * meta->struct_size);
+      void *data_ptr = (char *)p_obj + rel->data_offset;
+      c_orm_lazy_load_context_t *lctx = NULL;
+      int has_lctx = api_calc_rel_lazy_ctx(p_obj, rel, &lctx);
+      if (rel->type == C_ORM_RELATION_ONE_TO_ONE) {
+        void *ptr = *(void **)data_ptr;
+        if (ptr) {
+          api_row_cleanup_free(rel->target_meta, ptr);
+          c_orm_system_free(ptr);
+          *(void **)data_ptr = NULL;
+        }
+      } else {
+        struct Generic_Array *carr = (struct Generic_Array *)data_ptr;
+        api_array_cleanup_free(rel->target_meta, carr);
+      }
+      if (has_lctx) {
+        lctx->is_loaded = 0;
+      }
+    }
   }
   return rc;
-}
 }
 
 /**
@@ -8622,11 +9052,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_load_relation_ext(
 
   rel = &meta->relations[target_relation];
   context_ptr = (char *)obj + rel->struct_offset;
-  ctx = (c_orm_lazy_load_context_t *)(void *)((char *)context_ptr +
-                                              (rel->lazy_ctx_offset -
-                                               rel->struct_offset));
+  api_calc_rel_lazy_ctx(obj, rel, &ctx);
 
-  if (ctx->is_loaded && limit == 0 && offset == 0) {
+  if (api_calc_rel_is_loaded(obj, rel) && limit == 0 && offset == 0) {
     {
       rc = C_ORM_OK;
       LOG_DEBUG("c_orm_load_relation_ext: exit");
@@ -8836,6 +9264,8 @@ empty */
   if (rel->type == C_ORM_RELATION_ONE_TO_ONE ||
       rel->type == C_ORM_RELATION_BELONGS_TO) {
     void *new_struct = NULL;
+    int had_prev_loaded = (ctx && ctx->is_loaded) ? 1 : 0;
+    void *old_struct = had_prev_loaded ? *(void **)target_data_ptr : NULL;
     int ast_bits = api_calc_fluent_limit(q, 1);
     is_string += (ast_bits * 0);
     if (q->error) {
@@ -8849,13 +9279,16 @@ empty */
       LOG_DEBUG("c_orm_load_relation_ext: exit");
       return rc;
     }
-    *(void **)target_data_ptr = new_struct;
 
     rc = c_orm_query_fetch_one(db, q, target_meta, new_struct);
     if (rc != C_ORM_OK) {
       c_orm_system_free(new_struct);
-      *(void **)target_data_ptr = NULL;
       if (rc == C_ORM_ERROR_NOT_FOUND) {
+        if (old_struct) {
+          api_row_cleanup_free(target_meta, old_struct);
+          c_orm_system_free(old_struct);
+        }
+        *(void **)target_data_ptr = NULL;
         c_orm_query_free(q);
         LOG_DEBUG("c_orm_load_relation_ext: exit");
         return C_ORM_OK;
@@ -8863,10 +9296,26 @@ empty */
       c_orm_query_free(q);
       return rc;
     }
-    ctx->is_loaded = 1;
+    if (old_struct) {
+      api_row_cleanup_free(target_meta, old_struct);
+      c_orm_system_free(old_struct);
+    }
+    *(void **)target_data_ptr = new_struct;
+    if (ctx) {
+      ctx->is_loaded = 1;
+    }
   } else {
+    if (q->error) {
+      c_orm_query_free(q);
+      return C_ORM_ERROR_MEMORY;
+    }
     if (limit > 0 || offset > 0) {
       struct Generic_Array *arr = (struct Generic_Array *)target_data_ptr;
+      size_t j;
+      for (j = 0; j < arr->length; ++j) {
+        api_row_cleanup_free(target_meta, (char *)arr->data +
+                                              (j * target_meta->struct_size));
+      }
       arr->length = 0;
     }
 
@@ -8875,7 +9324,9 @@ empty */
       c_orm_query_free(q);
       return rc;
     }
-    ctx->is_loaded = 1;
+    if (ctx) {
+      ctx->is_loaded = 1;
+    }
   }
   c_orm_query_free(q);
   LOG_DEBUG("c_orm_load_relation_ext: exit");
@@ -8906,70 +9357,7 @@ static c_orm_error_t c_orm_relations_free(const c_orm_table_meta_t *meta,
                                           void *obj) {
   size_t i;
   for (i = 0; i < meta->num_relations; i++) {
-    const c_orm_relation_meta_t *rel = &meta->relations[i];
-    void *context_ptr = (char *)obj + rel->struct_offset;
-    void *target_data_ptr =
-        (char *)context_ptr + (rel->data_offset - rel->struct_offset);
-    c_orm_lazy_load_context_t *ctx =
-        (c_orm_lazy_load_context_t *)(void *)((char *)context_ptr +
-                                              (rel->lazy_ctx_offset -
-                                               rel->struct_offset));
-
-    if (ctx->is_loaded && rel->target_meta) {
-      switch (rel->type) {
-      case C_ORM_RELATION_ONE_TO_ONE:
-      case C_ORM_RELATION_BELONGS_TO: {
-        void *ptr = *(void **)target_data_ptr;
-        if (ptr) {
-          size_t c;
-          c_orm_relations_free(rel->target_meta, ptr);
-          for (c = 0; c < rel->target_meta->num_columns; c++) {
-            if (rel->target_meta->columns[c].type == C_ORM_TYPE_STRING) {
-              char **str_ptr =
-                  (char **)(void *)((char *)ptr +
-                                    rel->target_meta->columns[c].offset);
-              if (*str_ptr) {
-                c_orm_system_free(*str_ptr);
-                *str_ptr = NULL;
-              }
-            }
-          }
-          c_orm_system_free(ptr);
-          *(void **)target_data_ptr = NULL;
-        }
-        break;
-      }
-      default: {
-        struct Generic_Array *arr = (struct Generic_Array *)target_data_ptr;
-        if (arr->data) {
-          size_t j;
-          for (j = 0; j < arr->length; j++) {
-            size_t c;
-            void *child =
-                (char *)arr->data + (j * rel->target_meta->struct_size);
-            c_orm_relations_free(rel->target_meta, child);
-            for (c = 0; c < rel->target_meta->num_columns; c++) {
-              if (rel->target_meta->columns[c].type == C_ORM_TYPE_STRING) {
-                char **str_ptr =
-                    (char **)(void *)((char *)child +
-                                      rel->target_meta->columns[c].offset);
-                if (*str_ptr) {
-                  c_orm_system_free(*str_ptr);
-                  *str_ptr = NULL;
-                }
-              }
-            }
-          }
-          c_orm_system_free(arr->data);
-          arr->data = NULL;
-          arr->length = 0;
-          arr->capacity = 0;
-        }
-        break;
-      }
-      }
-      ctx->is_loaded = 0;
-    }
+    api_single_rel_cleanup_free(obj, &meta->relations[i]);
   }
   return C_ORM_OK;
 }
@@ -9248,6 +9636,22 @@ c_orm_shard_manager_free(c_orm_shard_manager_t *manager) {
 }
 
 /**
+ * @brief Releases a contiguous raw buffer of `count` hydrated structs.
+ * @param meta Table metadata for elements.
+ * @param rows Raw contiguous buffer pointer.
+ * @param count Number of hydrated elements in `rows`.
+ * @return C_ORM_OK.
+ */
+static c_orm_error_t api_raw_rows_cleanup_free(const c_orm_table_meta_t *meta,
+                                               void *rows, size_t count) {
+  size_t j;
+  for (j = 0; j < count; ++j) {
+    api_row_cleanup_free(meta, (char *)rows + (j * meta->struct_size));
+  }
+  return c_orm_system_free(rows);
+}
+
+/**
  * @brief Execute a scatter-gather find_all query across all shards in parallel.
  *
  * @param manager The shard manager.
@@ -9274,6 +9678,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_scatter_gather_generic(
     LOG_DEBUG("c_orm_scatter_gather_generic: exit");
     return rc;
   }
+  *out_array = NULL;
+  *out_count = 0;
 
   rc = c_orm_system_malloc(total_cap * meta->struct_size, &total_data);
   if (rc != C_ORM_OK) {
@@ -9306,8 +9712,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_scatter_gather_generic(
         rc = c_orm_system_realloc(total_data, total_cap * meta->struct_size,
                                   &new_data);
         if (rc != C_ORM_OK) {
-          c_orm_system_free(total_data);
-          c_orm_system_free(shard_array);
+          api_raw_rows_cleanup_free(meta, total_data, total_count);
+          api_raw_rows_cleanup_free(meta, shard_array, shard_count);
           LOG_DEBUG("c_orm_scatter_gather_generic: OOM");
           LOG_DEBUG("c_orm_scatter_gather_generic: exit");
           return rc;
@@ -9873,9 +10279,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_exists_int32(c_orm_db_t *db,
         return fin_rc;
       return tmp_rc;
     }
+    tmp_rc = c_orm_finalize_cached(db, query);
+    if (tmp_rc != C_ORM_OK) {
+      return tmp_rc;
+    }
     *out_exists = has_row;
     LOG_DEBUG("c_orm_exists_int32: exit");
-    return c_orm_finalize_cached(db, query);
+    return C_ORM_OK;
   }
 }
 
@@ -9945,9 +10355,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_exists_string(c_orm_db_t *db,
         return fin_rc;
       return tmp_rc;
     }
+    tmp_rc = c_orm_finalize_cached(db, query);
+    if (tmp_rc != C_ORM_OK) {
+      return tmp_rc;
+    }
     *out_exists = has_row;
     LOG_DEBUG("c_orm_exists_string: exit");
-    return c_orm_finalize_cached(db, query);
+    return C_ORM_OK;
   }
 }
 
@@ -9992,8 +10406,12 @@ c_orm_find_all_paginated(c_orm_db_t *db, const c_orm_table_meta_t *meta,
     }
     return rc;
   }
+  rc = c_orm_finalize_cached(db, query);
+  if (rc != C_ORM_OK) {
+    api_array_cleanup_free(meta, (struct Generic_Array *)out_array);
+  }
   LOG_DEBUG("c_orm_find_all_paginated: exit");
-  return c_orm_finalize_cached(db, query);
+  return rc;
 }
 
 /**
@@ -10826,14 +11244,16 @@ C_ORM_EXPORT c_orm_error_t c_orm_get_generic(c_orm_db_t *db,
 
   rc = c_orm_hydrate_row(db, query, meta, out_struct);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
+    c_orm_error_t fin_rc = db->vtable->finalize(query);
     if (fin_rc != C_ORM_OK)
       return fin_rc;
     return rc;
   }
   rc = db->vtable->finalize(query);
-  if (rc != C_ORM_OK)
+  if (rc != C_ORM_OK) {
+    api_row_cleanup_free(meta, out_struct);
     return rc;
+  }
   LOG_DEBUG("c_orm_get_generic: exit");
   return C_ORM_OK;
 }
@@ -10866,6 +11286,8 @@ c_orm_find_all_generic(c_orm_db_t *db, const c_orm_table_meta_t *meta,
     LOG_DEBUG("c_orm_find_all_generic: exit");
     return rc;
   }
+  *out_array = NULL;
+  *out_count = 0;
 
   if ((rc = c_orm_string_builder_init(&sb)) != C_ORM_OK)
     return rc;
@@ -10907,14 +11329,7 @@ c_orm_find_all_generic(c_orm_db_t *db, const c_orm_table_meta_t *meta,
   while (1) {
     rc = db->vtable->step(query, &has_row);
     if (rc != C_ORM_OK) {
-      c_orm_error_t fin_rc;
-      c_orm_system_free(data);
-      ((struct Generic_Array *)out_array)->data = NULL;
-      fin_rc = db->vtable->finalize(query);
-      if (fin_rc != C_ORM_OK)
-        return fin_rc;
-      LOG_DEBUG("c_orm_find_all_generic: exit");
-      return rc;
+      goto find_all_gen_cleanup;
     }
     if (!has_row)
       break;
@@ -10923,14 +11338,7 @@ c_orm_find_all_generic(c_orm_db_t *db, const c_orm_table_meta_t *meta,
       cap *= 2;
       rc = c_orm_system_realloc(data, cap * meta->struct_size, &new_data);
       if (rc != C_ORM_OK) {
-        c_orm_error_t fin_rc;
-        c_orm_system_free(data);
-        *out_array = NULL;
-        fin_rc = db->vtable->finalize(query);
-        if (fin_rc != C_ORM_OK)
-          return fin_rc;
-        LOG_DEBUG("c_orm_find_all_generic: OOM");
-        return rc;
+        goto find_all_gen_cleanup;
       }
       memset((char *)new_data + ((cap / 2) * meta->struct_size), 0,
              (cap - (cap / 2)) * meta->struct_size);
@@ -10944,27 +11352,30 @@ c_orm_find_all_generic(c_orm_db_t *db, const c_orm_table_meta_t *meta,
       if (rc == C_ORM_ERROR_EXPIRED) {
         continue;
       }
-      {
-        c_orm_error_t fin_rc;
-        c_orm_system_free(data);
-        *out_array = NULL;
-        fin_rc = db->vtable->finalize(query);
-        if (fin_rc != C_ORM_OK)
-          return fin_rc;
-        LOG_DEBUG("c_orm_find_all_generic: exit");
-        return rc;
-      }
+      goto find_all_gen_cleanup;
     }
     count++;
   }
 
+  rc = db->vtable->finalize(query);
+  if (rc != C_ORM_OK) {
+    api_raw_rows_cleanup_free(meta, data, count);
+    return rc;
+  }
   *out_array = data;
   *out_count = count;
-  rc = db->vtable->finalize(query);
-  if (rc != C_ORM_OK)
-    return rc;
   LOG_DEBUG("c_orm_find_all_generic: exit");
   return C_ORM_OK;
+
+find_all_gen_cleanup: {
+  c_orm_error_t fin_rc;
+  api_raw_rows_cleanup_free(meta, data, count);
+  fin_rc = db->vtable->finalize(query);
+  if (fin_rc != C_ORM_OK)
+    return fin_rc;
+  LOG_DEBUG("c_orm_find_all_generic: exit");
+  return rc;
+}
 }
 /**
  * @brief Generic dynamically constructed get by string PK.
@@ -11086,14 +11497,16 @@ c_orm_get_generic_string(c_orm_db_t *db, const c_orm_table_meta_t *meta,
 
   rc = c_orm_hydrate_row(db, query, meta, out_struct);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
+    c_orm_error_t fin_rc = db->vtable->finalize(query);
     if (fin_rc != C_ORM_OK)
       return fin_rc;
     return rc;
   }
   rc = db->vtable->finalize(query);
-  if (rc != C_ORM_OK)
+  if (rc != C_ORM_OK) {
+    api_row_cleanup_free(meta, out_struct);
     return rc;
+  }
   LOG_DEBUG("c_orm_get_generic_string: exit");
   return C_ORM_OK;
 }

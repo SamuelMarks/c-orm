@@ -20,6 +20,7 @@
 #include "c_orm_db.h"
 #include "c_orm_decimal.h"
 #include "c_orm_ebcdic.h"
+#include "c_orm_fs.h"
 #include "c_orm_inline_macros.h"
 #include "c_orm_memory.h"
 #include "c_orm_safe_crt.h"
@@ -226,11 +227,11 @@ run_cobol_ledger_on_db(c_orm_db_t *db, const char *db_url, const char *cpy_src,
   }
   rc = c_orm_execute_raw(db, ddl_sql);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(ddl_sql);
     printf("DDL execution failed: %d\n", (int)rc);
     goto cleanup_rec;
   }
   c_orm_system_free(ddl_sql);
+  ddl_sql = NULL;
 
   rc = c_orm_insert(db, &AcctLedger_meta, &inbound);
   if (rc != C_ORM_OK) {
@@ -263,13 +264,12 @@ run_cobol_ledger_on_db(c_orm_db_t *db, const char *db_url, const char *cpy_src,
     printf("c_orm_copybook_pack_struct failed: %d\n", (int)rc);
     goto cleanup_rec;
   }
-  c_orm_copybook_record_free(rec);
-
   rc =
       c_orm_decimal_to_str(&persisted.acct_bal, out_bal_str, bal_str_cap, NULL);
   if (rc != C_ORM_OK) {
-    return rc;
+    goto cleanup_rec;
   }
+  c_orm_copybook_record_free(rec);
   printf("Ledger account %d (%s) updated to %s (%s) [" C_ORM_FMT_SIZE_T
          " IBM037 wire bytes]\n",
          (int)persisted.acct_id, persisted.acct_holder, out_bal_str,
@@ -277,6 +277,7 @@ run_cobol_ledger_on_db(c_orm_db_t *db, const char *db_url, const char *cpy_src,
   return C_ORM_OK;
 
 cleanup_rec:
+  c_orm_system_free(ddl_sql);
   c_orm_copybook_record_free(rec);
   return rc;
 }
@@ -291,15 +292,6 @@ cleanup_rec:
 c_orm_error_t run_cobol_ledger_workflow(const char *db_url);
 
 /**
- * @brief Initializes the constant expected decimal balance `152349.90`.
- * @param out_dec Output decimal value.
- * @return Status code cast to int.
- */
-static int ledger_calc_init_expected_bal(c_orm_decimal_t *out_dec) {
-  return (int)c_orm_decimal_from_str("152349.90", out_dec);
-}
-
-/**
  * @brief Disconnects `db` during error cleanup.
  * @param db Database connection handle.
  * @return C_ORM_OK on success, or driver disconnect error code.
@@ -308,13 +300,19 @@ static c_orm_error_t ledger_conn_cleanup_free(c_orm_db_t *db) {
   return db->vtable->disconnect(db);
 }
 
-c_orm_error_t run_cobol_ledger_workflow(const char *db_url) {
+/**
+ * @brief Runs the COBOL ledger workflow with an explicit expected balance text.
+ * @param db_url Database connection URL.
+ * @param expected_bal_str Decimal string for expected final balance.
+ * @return C_ORM_OK on success, or percolated error code.
+ */
+static c_orm_error_t
+run_cobol_ledger_workflow_ex(const char *db_url, const char *expected_bal_str) {
   char ledger_cpy[1200];
   char bal_str[48];
   c_orm_decimal_t expected_bal;
   c_orm_db_t *db = NULL;
   c_orm_error_t rc;
-  int st;
 
   if (!db_url) {
     return C_ORM_ERROR_NULL_POINTER;
@@ -325,9 +323,12 @@ c_orm_error_t run_cobol_ledger_workflow(const char *db_url) {
     return rc;
   }
 
-  st = ledger_calc_init_expected_bal(&expected_bal);
+  rc = c_orm_decimal_from_str(expected_bal_str, &expected_bal);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
 
-  rc = c_orm_connect_url(db_url + (st * 0), &db);
+  rc = c_orm_connect_url(db_url, &db);
   if (rc != C_ORM_OK) {
     printf("c_orm_connect_url failed: %d\n", (int)rc);
     return rc;
@@ -342,6 +343,10 @@ c_orm_error_t run_cobol_ledger_workflow(const char *db_url) {
     return rc;
   }
   return db->vtable->disconnect(db);
+}
+
+c_orm_error_t run_cobol_ledger_workflow(const char *db_url) {
+  return run_cobol_ledger_workflow_ex(db_url, "152349.90");
 }
 
 /**
@@ -450,14 +455,16 @@ int main(void) {
 
   /* 2. URL validation, connection & pre-existing table workflow failure */
   failed |= (run_cobol_ledger_workflow(NULL) == C_ORM_OK);
+  failed |= (run_cobol_ledger_workflow_ex("sqlite://:memory:", "bad_dec") ==
+             C_ORM_OK);
   failed |= (run_cobol_ledger_workflow("unsupported://x") == C_ORM_OK);
-  remove("ledger_collision.db");
+  failed |= (c_orm_fs_remove("ledger_collision.db", NULL) != C_ORM_OK);
   failed |=
       (run_cobol_ledger_workflow("sqlite://ledger_collision.db") != C_ORM_OK);
   /* Second run against same SQLite file fails DDL since ACCT_REC exists */
   failed |=
       (run_cobol_ledger_workflow("sqlite://ledger_collision.db") == C_ORM_OK);
-  remove("ledger_collision.db");
+  failed |= (c_orm_fs_remove("ledger_collision.db", NULL) != C_ORM_OK);
 
   failed |= (build_ledger_copybook_source(ledger_cpy, sizeof(ledger_cpy)) !=
              C_ORM_OK);

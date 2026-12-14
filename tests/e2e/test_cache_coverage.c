@@ -78,6 +78,7 @@ static c_orm_error_t my_mock_lock(pthread_mutex_t *m) {
  */
 static c_orm_error_t my_mock_unlock(pthread_mutex_t *m) {
   if (mock_mutex_unlock_fail) {
+    mock_mutex_lock_fail = mock_mutex_unlock_fail - 1;
     orig_mutex_unlock(m);
     return C_ORM_ERROR_BUSY;
   }
@@ -699,6 +700,18 @@ TEST test_mutex_fail_paths(void) {
   res = my_mock_destroy(&m);
   ASSERT_EQ(C_ORM_ERROR_BUSY, res);
   mock_mutex_destroy_fail = 0;
+
+  /* Pool lease rollback when re-locking fails after unlock error */
+  {
+    c_orm_pool_t *p = NULL;
+    c_orm_db_t *d = NULL;
+    ASSERT_EQ(C_ORM_OK, c_orm_pool_init("memory://", 1, 1, 0, &p));
+    mock_mutex_unlock_fail = 2;
+    ASSERT_EQ(C_ORM_ERROR_BUSY, c_orm_pool_acquire(p, &d));
+    mock_mutex_unlock_fail = 0;
+    mock_mutex_lock_fail = 0;
+    ASSERT_EQ(C_ORM_OK, c_orm_pool_destroy(p));
+  }
 
   PASS();
 }

@@ -214,7 +214,7 @@ C_ORM_EXPORT extern int c_orm_mock_safe_crt_countdown;
 #define C_ORM_SSCANF sscanf
 #endif
 
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) || defined(__WATCOMC__)
 typedef __int64 c_orm_int64_t;
 typedef unsigned __int64 c_orm_uint64_t;
 #define C_ORM_INT64_FORMAT "%I64d"

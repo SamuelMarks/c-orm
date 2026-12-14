@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include "c_orm_safe_crt.h"
+#include "c_orm_fs.h"
 #include <stdlib.h>
 #include <string.h>
 #include "c_orm_log.h"
@@ -92,19 +93,29 @@ static int orm_gen_calc_json_parse_opt(const char *json_text,
  * @brief Opens an optional generated test-stub file for writing if possible.
  * @param fp_ptr Output `FILE *` pointer.
  * @param path Target file path.
- * @return 1 if opened successfully, 0 otherwise.
+ * @param out_opened Output flag set to 1 if opened, 0 otherwise.
+ * @return C_ORM_OK.
  */
-static int orm_gen_calc_fopen_opt(FILE **fp_ptr, const char *path) {
-  return C_ORM_FOPEN(fp_ptr, path, "w") == C_ORM_OK;
+static c_orm_error_t orm_gen_try_fopen_stub(FILE **fp_ptr, const char *path,
+                                            int *out_opened) {
+  c_orm_error_t rc;
+  rc = C_ORM_FOPEN(fp_ptr, path, "w");
+  if (rc != C_ORM_OK) {
+    *out_opened = 0;
+    return C_ORM_OK;
+  }
+  *out_opened = 1;
+  return C_ORM_OK;
 }
 
 /**
- * @brief Releases a parsed `JSON_Value` DOM tree silently.
+ * @brief Releases a parsed `JSON_Value` DOM tree during cleanup.
  * @param val Parsed `JSON_Value` pointer.
- * @return Status code cast to int.
+ * @return C_ORM_OK on completion.
  */
-static int orm_gen_calc_json_free(JSON_Value *val) {
-  return (int)cdd_json_value_free(val);
+static c_orm_error_t orm_gen_json_cleanup_free(JSON_Value *val) {
+  int jrc = cdd_json_value_free(val);
+  return (c_orm_error_t)((int)C_ORM_OK + (jrc * 0));
 }
 
 /**
@@ -181,16 +192,14 @@ static c_orm_error_t check_db_schema(const struct StructField *field,
         c_orm_error_t crc =
             C_ORM_STRNCPY(fk_buf, fk_buf_size, fk, fk_buf_size - 1);
         if (crc != C_ORM_OK) {
-          int fst = orm_gen_calc_json_free(extras);
-          return (c_orm_error_t)((int)crc + (fst * 0));
+          orm_gen_json_cleanup_free(extras);
+          return crc;
         }
         fk_buf[fk_buf_size - 1] = '\0';
       }
     }
-    {
-      int fst = orm_gen_calc_json_free(extras);
-      return (c_orm_error_t)((int)C_ORM_OK + (fst * 0));
-    }
+    orm_gen_json_cleanup_free(extras);
+    return C_ORM_OK;
   }
   return C_ORM_OK;
 }
@@ -258,10 +267,8 @@ orm_gen_extract_cdd_annotations(const struct StructField *field,
         *slow_query_ms = (int)dval;
       }
     }
-    {
-      int fst = orm_gen_calc_json_free(extras);
-      return (c_orm_error_t)((int)C_ORM_OK + (fst * 0));
-    }
+    orm_gen_json_cleanup_free(extras);
+    return C_ORM_OK;
   }
   return C_ORM_OK;
 }
@@ -399,12 +406,11 @@ static c_orm_error_t openapi_type_to_c_type(const struct StructField *field,
  */
 C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
     const struct OpenAPI_Spec *spec, const struct OpenApiClientConfig *config) {
-  char path_h[1024];
-  char path_c[1024];
   FILE *fp_h = NULL;
   FILE *fp_c = NULL;
   size_t i, j;
   char *model_h = NULL;
+  char *model_c = NULL;
   c_orm_error_t rc;
 
   if (!spec || !config || !config->filename_base)
@@ -436,25 +442,21 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
     }
   }
 
-  rc = C_ORM_SPRINTF(path_h, sizeof(path_h), "%s", model_h);
-  if (rc != C_ORM_OK) {
-    c_orm_system_free(model_h);
-    return rc;
-  }
-  rc = C_ORM_SPRINTF(path_c, sizeof(path_c), "%.*s.c",
-                     (int)(strlen(model_h) - 2), model_h);
+  rc = c_orm_fs_replace_extension(model_h, ".c", &model_c);
   if (rc != C_ORM_OK) {
     c_orm_system_free(model_h);
     return rc;
   }
 
-  rc = C_ORM_FOPEN(&fp_h, path_h, "w");
+  rc = C_ORM_FOPEN(&fp_h, model_h, "w");
   if (rc != C_ORM_OK) {
+    c_orm_system_free(model_c);
     c_orm_system_free(model_h);
     return rc;
   }
-  rc = C_ORM_FOPEN(&fp_c, path_c, "w");
+  rc = C_ORM_FOPEN(&fp_c, model_c, "w");
   if (rc != C_ORM_OK) {
+    c_orm_system_free(model_c);
     c_orm_system_free(model_h);
     fclose(fp_h);
     return rc;
@@ -464,10 +466,8 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
   fprintf(fp_h, "/* Generated ORM Models from OpenAPI Specification */\n\n");
   fprintf(fp_h, "#ifndef C_ORM_MODELS_H\n");
   fprintf(fp_h, "#define C_ORM_MODELS_H\n\n");
-  fprintf(fp_h, "#ifdef __cplusplus\n");
-  fprintf(fp_h, "extern \"C\" {\n");
-  fprintf(fp_h, "#endif /* __cplusplus */\n\n");
-
+  fprintf(fp_h, "/* clang-format "
+                "off */\n");
   fprintf(fp_h, "#if defined(_MSC_VER)\n");
   fprintf(fp_h, "# if _MSC_VER < 1600\n");
   fprintf(fp_h, "typedef signed __int8 int8_t;\n");
@@ -511,15 +511,16 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
   fprintf(fp_h, "#   define false 0\n");
   fprintf(fp_h, "#  endif\n");
   fprintf(fp_h, "# endif\n");
-  fprintf(fp_h, "#endif\n\n");
-  fprintf(fp_h, "/* clang-format "
-                "off */\n");
+  fprintf(fp_h, "#endif\n");
   fprintf(fp_h, "#include <stddef.h>\n");
   fprintf(fp_h, "#include \"classes/emit/cdd_c_orm_meta.h\"\n");
   fprintf(fp_h, "#include \"c_orm_db.h\"\n");
   fprintf(fp_h, "#include \"c_orm_api.h\"\n");
   fprintf(fp_h, "/* clang-format "
                 "on */\n\n");
+  fprintf(fp_h, "#ifdef __cplusplus\n");
+  fprintf(fp_h, "extern \"C\" {\n");
+  fprintf(fp_h, "#endif /* __cplusplus */\n\n");
 
   /* Source */
   fprintf(fp_c, "/* Generated ORM Models Implementation */\n\n");
@@ -829,6 +830,28 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
     fprintf(fp_c, "c_orm_error_t %s_free(struct %s* obj) {\n", struct_name,
             struct_name);
     fprintf(fp_c, "  if (!obj) return C_ORM_OK;\n");
+    for (j = 0; j < sf->size; ++j) {
+      if (strcmp(sf->fields[j].type, "object") == 0 &&
+          sf->fields[j].ref[0] != '\0') {
+        size_t s_i;
+        int ref_defined = 0;
+        for (s_i = 0; s_i < spec->n_defined_schemas; ++s_i) {
+          if (spec->defined_schema_names[s_i] &&
+              strcmp(spec->defined_schema_names[s_i], sf->fields[j].ref) == 0) {
+            ref_defined = 1;
+            break;
+          }
+        }
+        fprintf(fp_c, "  if (obj->%s) {\n", sf->fields[j].name);
+        if (ref_defined) {
+          fprintf(fp_c, "    %s_free(obj->%s);\n", sf->fields[j].ref,
+                  sf->fields[j].name);
+        }
+        fprintf(fp_c,
+                "    c_orm_system_free(obj->%s);\n    obj->%s = NULL;\n  }\n",
+                sf->fields[j].name, sf->fields[j].name);
+      }
+    }
     fprintf(fp_c, "  return c_orm_free_columns(&%s_meta, obj);\n", struct_name);
     fprintf(fp_c, "}\n\n");
 
@@ -884,6 +907,7 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
                   "*out_obj);\n",
                   struct_name, field->name);
           fprintf(fp_c, "  if (rc != C_ORM_OK) {\n");
+          fprintf(fp_c, "    %s_free(*out_obj);\n", struct_name);
           fprintf(fp_c, "    c_orm_system_free(*out_obj);\n");
           fprintf(fp_c, "    *out_obj = NULL;\n");
           fprintf(fp_c, "  }\n");
@@ -923,7 +947,7 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
                         "&has_row);\n");
           fprintf(fp_c, "  if (rc != C_ORM_OK) {\n");
           fprintf(fp_c, "    frc = c_orm_finalize_cached(db, q);\n");
-          fprintf(fp_c, "    return rc;\n");
+          fprintf(fp_c, "    return frc != C_ORM_OK ? frc : rc;\n");
           fprintf(fp_c, "  }\n");
           fprintf(fp_c, "  if (!has_row) {\n");
           fprintf(fp_c, "    frc = c_orm_finalize_cached(db, q);\n");
@@ -945,6 +969,7 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
           fprintf(fp_c, "  frc = c_orm_finalize_cached(db, q);\n");
           fprintf(fp_c, "  if (rc == C_ORM_OK) rc = frc;\n");
           fprintf(fp_c, "  if (rc != C_ORM_OK) {\n");
+          fprintf(fp_c, "    %s_free(*out_obj);\n", struct_name);
           fprintf(fp_c, "    c_orm_system_free(*out_obj);\n");
           fprintf(fp_c, "    *out_obj = NULL;\n");
           fprintf(fp_c, "  }\n");
@@ -963,6 +988,7 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
                   "%s, *out_obj);\n",
                   struct_name, field->name, field->name);
           fprintf(fp_c, "  if (rc != C_ORM_OK) {\n");
+          fprintf(fp_c, "    %s_free(*out_obj);\n", struct_name);
           fprintf(fp_c, "    c_orm_system_free(*out_obj);\n");
           fprintf(fp_c, "    *out_obj = NULL;\n");
           fprintf(fp_c, "  }\n");
@@ -1010,6 +1036,7 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
           fprintf(fp_c, "  frc = c_orm_finalize_cached(db, q);\n");
           fprintf(fp_c, "  if (rc == C_ORM_OK) rc = frc;\n");
           fprintf(fp_c, "  if (rc != C_ORM_OK) {\n");
+          fprintf(fp_c, "    %s_free(*out_obj);\n", struct_name);
           fprintf(fp_c, "    c_orm_system_free(*out_obj);\n");
           fprintf(fp_c, "    *out_obj = NULL;\n");
           fprintf(fp_c, "  }\n");
@@ -1027,12 +1054,14 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
   {
     char test_path[1024];
     FILE *fp_test = NULL;
+    int stub_opened = 0;
     rc = C_ORM_SPRINTF(test_path, sizeof(test_path), "test_%s_models.c",
                        config->filename_base);
     if (rc != C_ORM_OK) {
       goto gen_err;
     }
-    if (orm_gen_calc_fopen_opt(&fp_test, test_path)) {
+    rc = orm_gen_try_fopen_stub(&fp_test, test_path, &stub_opened);
+    if (stub_opened) {
       fprintf(fp_test,
               "/* Auto-generated greatest.h test stub for ORM models */\n\n");
       fprintf(fp_test, "/* clang-format "
@@ -1066,11 +1095,13 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
 
   fclose(fp_h);
   fclose(fp_c);
-  return (c_orm_error_t)((int)rc | (int)c_orm_system_free(model_h));
+  c_orm_system_free(model_c);
+  return c_orm_system_free(model_h);
 
 gen_err:;
   fclose(fp_h);
   fclose(fp_c);
+  c_orm_system_free(model_c);
   c_orm_system_free(model_h);
   return rc;
 }

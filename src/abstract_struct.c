@@ -505,7 +505,6 @@ c_orm_error_t cdd_c_variant_free(cdd_c_variant_t *variant) {
 static c_orm_error_t copy_variant(cdd_c_variant_t *dest,
                                   const cdd_c_variant_t *src) {
   c_orm_error_t rc;
-  dest->type = src->type;
   switch (src->type) {
   case CDD_C_VARIANT_TYPE_INT:
     dest->value.i_val = src->value.i_val;
@@ -517,18 +516,21 @@ static c_orm_error_t copy_variant(cdd_c_variant_t *dest,
     dest->value.d_val = src->value.d_val;
     break;
   case CDD_C_VARIANT_TYPE_STRING: {
-    rc = duplicate_string(src->value.s_val, &dest->value.s_val);
+    char *s_copy = NULL;
+    rc = duplicate_string(src->value.s_val, &s_copy);
     if (rc != C_ORM_OK) {
       return rc;
     }
+    dest->value.s_val = s_copy;
     break;
   }
   case CDD_C_VARIANT_TYPE_BLOB: {
-    rc = duplicate_blob(src->value.b_val.data, src->value.b_val.size,
-                        &dest->value.b_val.data);
+    unsigned char *b_copy = NULL;
+    rc = duplicate_blob(src->value.b_val.data, src->value.b_val.size, &b_copy);
     if (rc != C_ORM_OK) {
       return rc;
     }
+    dest->value.b_val.data = b_copy;
     dest->value.b_val.size = src->value.b_val.size;
     break;
   }
@@ -536,6 +538,7 @@ static c_orm_error_t copy_variant(cdd_c_variant_t *dest,
   default:
     break;
   }
+  dest->type = src->type;
   return C_ORM_OK;
 }
 
@@ -568,8 +571,15 @@ c_orm_error_t cdd_c_abstract_set(cdd_c_abstract_struct_t *astruct,
   for (i = 0; i < astruct->count; ++i) {
     if (astruct->kvs[i].key_hash == khash &&
         strcmp(astruct->kvs[i].key, key) == 0) {
+      cdd_c_variant_t tmp_val;
+      memset(&tmp_val, 0, sizeof(tmp_val));
+      err = copy_variant(&tmp_val, value);
+      if (err != C_ORM_OK) {
+        return err;
+      }
       cdd_c_variant_free(&astruct->kvs[i].value);
-      return copy_variant(&astruct->kvs[i].value, value);
+      astruct->kvs[i].value = tmp_val;
+      return C_ORM_OK;
     }
   }
 
@@ -1294,8 +1304,9 @@ c_orm_error_t cdd_c_abstract_to_specific(
 
     rc = cdd_c_abstract_get(in_astruct, prop->name, &val);
     if (rc != C_ORM_OK) {
-      if (strict_mapping)
-        return rc;
+      if (strict_mapping) {
+        goto cleanup_err;
+      }
       continue; /* Partial mapping allowed */
     }
 
@@ -1305,68 +1316,95 @@ c_orm_error_t cdd_c_abstract_to_specific(
           int _v = (int)val->value.i_val;
           memcpy((char *)out_struct + prop->offset, &_v, sizeof(int));
         }
-      } else if (strict_mapping)
-        return C_ORM_ERROR_VALIDATION;
+      } else if (strict_mapping) {
+        rc = C_ORM_ERROR_VALIDATION;
+        goto cleanup_err;
+      }
     } else if (strcmp(prop->type, "C_ORM_TYPE_INT64") == 0) {
       if (val->type == CDD_C_VARIANT_TYPE_INT) {
         memcpy((char *)out_struct + prop->offset, &val->value.i_val,
                sizeof(c_orm_int64_t));
-      } else if (strict_mapping)
-        return C_ORM_ERROR_VALIDATION;
+      } else if (strict_mapping) {
+        rc = C_ORM_ERROR_VALIDATION;
+        goto cleanup_err;
+      }
     } else if (strcmp(prop->type, "C_ORM_TYPE_FLOAT") == 0) {
       if (val->type == CDD_C_VARIANT_TYPE_FLOAT) {
         {
           float _v = (float)val->value.f_val;
           memcpy((char *)out_struct + prop->offset, &_v, sizeof(float));
         }
-      } else if (strict_mapping)
-        return C_ORM_ERROR_VALIDATION;
+      } else if (strict_mapping) {
+        rc = C_ORM_ERROR_VALIDATION;
+        goto cleanup_err;
+      }
     } else if (strcmp(prop->type, "C_ORM_TYPE_DOUBLE") == 0) {
       if (val->type == CDD_C_VARIANT_TYPE_FLOAT) {
         memcpy((char *)out_struct + prop->offset, &val->value.f_val,
                sizeof(double));
-      } else if (strict_mapping)
-        return C_ORM_ERROR_VALIDATION;
+      } else if (strict_mapping) {
+        rc = C_ORM_ERROR_VALIDATION;
+        goto cleanup_err;
+      }
     } else if (strcmp(prop->type, "C_ORM_TYPE_DECIMAL") == 0) {
       if (val->type == CDD_C_VARIANT_TYPE_DECIMAL) {
         memcpy((char *)out_struct + prop->offset, &val->value.d_val,
                sizeof(c_orm_decimal_t));
       } else if (val->type == CDD_C_VARIANT_TYPE_STRING) {
         c_orm_decimal_t parsed_dec;
-        c_orm_error_t drc =
-            c_orm_decimal_from_str(val->value.s_val, &parsed_dec);
-        if (drc != C_ORM_OK)
-          return drc;
+        rc = c_orm_decimal_from_str(val->value.s_val, &parsed_dec);
+        if (rc != C_ORM_OK) {
+          goto cleanup_err;
+        }
         memcpy((char *)out_struct + prop->offset, &parsed_dec,
                sizeof(c_orm_decimal_t));
-      } else if (strict_mapping)
-        return C_ORM_ERROR_VALIDATION;
+      } else if (strict_mapping) {
+        rc = C_ORM_ERROR_VALIDATION;
+        goto cleanup_err;
+      }
     } else if (strcmp(prop->type, "C_ORM_TYPE_STRING") == 0) {
       if (val->type == CDD_C_VARIANT_TYPE_STRING) {
         if (prop->length > 0) {
-          c_orm_error_t cpy_rc;
-          cpy_rc =
-              C_ORM_STRNCPY((char *)out_struct + prop->offset, prop->length,
-                            val->value.s_val, prop->length - 1);
-          if (cpy_rc != C_ORM_OK)
-            return cpy_rc;
+          rc = C_ORM_STRNCPY((char *)out_struct + prop->offset, prop->length,
+                             val->value.s_val, prop->length - 1);
+          if (rc != C_ORM_OK) {
+            goto cleanup_err;
+          }
           ((char *)out_struct + prop->offset)[prop->length - 1] = '\0';
         } else {
-          {
-            char *_v = NULL;
-            c_orm_error_t dup_rc;
-            dup_rc = C_ORM_STRDUP(val->value.s_val, &_v);
-            if (dup_rc != C_ORM_OK)
-              return dup_rc;
-            memcpy((char *)out_struct + prop->offset, &_v, sizeof(char *));
+          char *_v = NULL;
+          rc = C_ORM_STRDUP(val->value.s_val, &_v);
+          if (rc != C_ORM_OK) {
+            goto cleanup_err;
           }
+          memcpy((char *)out_struct + prop->offset, &_v, sizeof(char *));
         }
-      } else if (strict_mapping)
-        return C_ORM_ERROR_VALIDATION;
+      } else if (strict_mapping) {
+        rc = C_ORM_ERROR_VALIDATION;
+        goto cleanup_err;
+      }
     }
   }
 
   return C_ORM_OK;
+
+cleanup_err: {
+  size_t k;
+  for (k = 0; k < i; ++k) {
+    const cdd_c_prop_meta_t *p = &meta->props[k];
+    cdd_c_variant_t *prev_val = NULL;
+    if (p->length == 0 && strcmp(p->type, "C_ORM_TYPE_STRING") == 0 &&
+        cdd_c_abstract_get(in_astruct, p->name, &prev_val) == C_ORM_OK &&
+        prev_val->type == CDD_C_VARIANT_TYPE_STRING) {
+      char *dup_s = NULL;
+      memcpy(&dup_s, (char *)out_struct + p->offset, sizeof(char *));
+      c_orm_system_free(dup_s);
+      dup_s = NULL;
+      memcpy((char *)out_struct + p->offset, &dup_s, sizeof(char *));
+    }
+  }
+}
+  return rc;
 }
 
 C_ORM_EXPORT c_orm_error_t
@@ -1377,10 +1415,17 @@ cdd_c_inspect_schema_sqlite3(void *db, const char *table_name,
   sqlite3_stmt *stmt = NULL;
   c_orm_string_builder_t *sb = NULL;
   const char *query = NULL;
+  size_t orig_count;
+  int orig_empty;
   int prep_rc;
+  int step_rc;
+  c_orm_error_t err_rc = C_ORM_ERROR_MEMORY;
 
   if (!db || !table_name || !out_schema)
     return C_ORM_ERROR_VALIDATION;
+
+  orig_count = out_schema->count;
+  orig_empty = (out_schema->items == NULL) ? 1 : 0;
 
   if (c_orm_string_builder_init(&sb) != C_ORM_OK)
     return C_ORM_ERROR_MEMORY;
@@ -1398,55 +1443,64 @@ cdd_c_inspect_schema_sqlite3(void *db, const char *table_name,
     return C_ORM_ERROR_VALIDATION;
   }
 
-  while (sqlite3_step(stmt) == SQLITE_ROW) {
+  while ((step_rc = sqlite3_step(stmt)) == SQLITE_ROW) {
     cdd_c_abstract_struct_t col_def;
     cdd_c_variant_t v_name, v_type, v_notnull, v_pk;
 
     if (cdd_c_abstract_struct_init(&col_def) != C_ORM_OK) {
-      sqlite3_finalize(stmt);
-      return C_ORM_ERROR_MEMORY;
+      goto sqlite_cleanup_err;
     }
 
     v_name.type = CDD_C_VARIANT_TYPE_STRING;
     v_name.value.s_val = (char *)sqlite3_column_text(stmt, 1);
     if (cdd_c_abstract_set(&col_def, "name", &v_name) != C_ORM_OK) {
       cdd_c_abstract_struct_free(&col_def);
-      sqlite3_finalize(stmt);
-      return C_ORM_ERROR_MEMORY;
+      goto sqlite_cleanup_err;
     }
 
     v_type.type = CDD_C_VARIANT_TYPE_STRING;
     v_type.value.s_val = (char *)sqlite3_column_text(stmt, 2);
     if (cdd_c_abstract_set(&col_def, "type", &v_type) != C_ORM_OK) {
       cdd_c_abstract_struct_free(&col_def);
-      sqlite3_finalize(stmt);
-      return C_ORM_ERROR_MEMORY;
+      goto sqlite_cleanup_err;
     }
 
     v_notnull.type = CDD_C_VARIANT_TYPE_INT;
     v_notnull.value.i_val = sqlite3_column_int(stmt, 3);
     if (cdd_c_abstract_set(&col_def, "notnull", &v_notnull) != C_ORM_OK) {
       cdd_c_abstract_struct_free(&col_def);
-      sqlite3_finalize(stmt);
-      return C_ORM_ERROR_MEMORY;
+      goto sqlite_cleanup_err;
     }
 
     v_pk.type = CDD_C_VARIANT_TYPE_INT;
     v_pk.value.i_val = sqlite3_column_int(stmt, 5);
     if (cdd_c_abstract_set(&col_def, "pk", &v_pk) != C_ORM_OK) {
       cdd_c_abstract_struct_free(&col_def);
-      sqlite3_finalize(stmt);
-      return C_ORM_ERROR_MEMORY;
+      goto sqlite_cleanup_err;
     }
 
     if (cdd_c_abstract_struct_array_append(out_schema, &col_def) != C_ORM_OK) {
       cdd_c_abstract_struct_free(&col_def);
-      sqlite3_finalize(stmt);
-      return C_ORM_ERROR_MEMORY;
+      goto sqlite_cleanup_err;
     }
+  }
+  if (step_rc != SQLITE_DONE) {
+    err_rc = C_ORM_ERROR_STEP;
+    goto sqlite_cleanup_err;
   }
   sqlite3_finalize(stmt);
   return C_ORM_OK;
+
+sqlite_cleanup_err:
+  sqlite3_finalize(stmt);
+  while (out_schema->count > orig_count) {
+    out_schema->count--;
+    cdd_c_abstract_struct_free(&out_schema->items[out_schema->count]);
+  }
+  if (orig_empty && out_schema->items) {
+    cdd_c_abstract_struct_array_free(out_schema);
+  }
+  return err_rc;
 #else
   {
     size_t u = ((size_t)db ^ (size_t)table_name ^ (size_t)out_schema) * 0U;
@@ -1463,9 +1517,15 @@ cdd_c_inspect_schema_libpq(void *conn, const char *table_name,
   PGresult *res;
   const char *param_vals[1];
   int i, num_rows;
+  size_t orig_count;
+  int orig_empty;
+  c_orm_error_t err_rc = C_ORM_ERROR_MEMORY;
 
   if (!conn || !table_name || !out_schema || table_name[0] == '\0')
     return C_ORM_ERROR_VALIDATION;
+
+  orig_count = out_schema->count;
+  orig_empty = (out_schema->items == NULL) ? 1 : 0;
 
   param_vals[0] = table_name;
   res = PQexecParams(pq_conn,
@@ -1485,8 +1545,7 @@ cdd_c_inspect_schema_libpq(void *conn, const char *table_name,
     char *name_val, *type_val, *is_nullable_val;
 
     if (cdd_c_abstract_struct_init(&col_def) != C_ORM_OK) {
-      PQclear(res);
-      return C_ORM_ERROR_MEMORY;
+      goto libpq_cleanup_err;
     }
 
     name_val = PQgetvalue(res, i, 0);
@@ -1496,48 +1555,43 @@ cdd_c_inspect_schema_libpq(void *conn, const char *table_name,
     v_name.type = CDD_C_VARIANT_TYPE_STRING;
     v_name.value.s_val = name_val ? name_val : (char *)"";
     if (cdd_c_abstract_set(&col_def, "name", &v_name) != C_ORM_OK) {
-      c_orm_error_t frc = cdd_c_abstract_struct_free(&col_def);
-      PQclear(res);
-      if (frc != C_ORM_OK) {
-        return frc;
-      }
-      return C_ORM_ERROR_MEMORY;
+      cdd_c_abstract_struct_free(&col_def);
+      goto libpq_cleanup_err;
     }
 
     v_type.type = CDD_C_VARIANT_TYPE_STRING;
     v_type.value.s_val = type_val ? type_val : (char *)"";
     if (cdd_c_abstract_set(&col_def, "type", &v_type) != C_ORM_OK) {
-      c_orm_error_t frc = cdd_c_abstract_struct_free(&col_def);
-      PQclear(res);
-      if (frc != C_ORM_OK) {
-        return frc;
-      }
-      return C_ORM_ERROR_MEMORY;
+      cdd_c_abstract_struct_free(&col_def);
+      goto libpq_cleanup_err;
     }
 
     v_notnull.type = CDD_C_VARIANT_TYPE_INT;
     v_notnull.value.i_val =
         (is_nullable_val && strcmp(is_nullable_val, "YES") != 0) ? 1 : 0;
     if (cdd_c_abstract_set(&col_def, "notnull", &v_notnull) != C_ORM_OK) {
-      c_orm_error_t frc = cdd_c_abstract_struct_free(&col_def);
-      PQclear(res);
-      if (frc != C_ORM_OK) {
-        return frc;
-      }
-      return C_ORM_ERROR_MEMORY;
+      cdd_c_abstract_struct_free(&col_def);
+      goto libpq_cleanup_err;
     }
 
     if (cdd_c_abstract_struct_array_append(out_schema, &col_def) != C_ORM_OK) {
-      c_orm_error_t frc = cdd_c_abstract_struct_free(&col_def);
-      PQclear(res);
-      if (frc != C_ORM_OK) {
-        return frc;
-      }
-      return C_ORM_ERROR_MEMORY;
+      cdd_c_abstract_struct_free(&col_def);
+      goto libpq_cleanup_err;
     }
   }
   PQclear(res);
   return C_ORM_OK;
+
+libpq_cleanup_err:
+  PQclear(res);
+  while (out_schema->count > orig_count) {
+    out_schema->count--;
+    cdd_c_abstract_struct_free(&out_schema->items[out_schema->count]);
+  }
+  if (orig_empty && out_schema->items) {
+    cdd_c_abstract_struct_array_free(out_schema);
+  }
+  return err_rc;
 #else
   {
     size_t u = ((size_t)conn ^ (size_t)table_name ^ (size_t)out_schema) * 0U;
@@ -1551,14 +1605,20 @@ cdd_c_inspect_schema_mysql(void *conn, const char *table_name,
                            cdd_c_abstract_struct_array_t *out_schema) {
 #if defined(USE_MYSQL_LINKED)
   MYSQL *mysql_conn = (MYSQL *)conn;
-  MYSQL_RES *res;
+  MYSQL_RES *res = NULL;
   MYSQL_ROW row;
   c_orm_string_builder_t *sb = NULL;
   const char *query = NULL;
+  size_t orig_count;
+  int orig_empty;
   int qrc;
+  c_orm_error_t err_rc = C_ORM_ERROR_MEMORY;
 
   if (!conn || !table_name || !out_schema)
     return C_ORM_ERROR_VALIDATION;
+
+  orig_count = out_schema->count;
+  orig_empty = (out_schema->items == NULL) ? 1 : 0;
 
   if (c_orm_string_builder_init(&sb) != C_ORM_OK)
     return C_ORM_ERROR_MEMORY;
@@ -1576,6 +1636,12 @@ cdd_c_inspect_schema_mysql(void *conn, const char *table_name,
   {
     c_orm_error_t frc = c_orm_string_builder_free(sb);
     if (frc != C_ORM_OK) {
+      if (!qrc) {
+        res = mysql_store_result(mysql_conn);
+        if (res) {
+          mysql_free_result(res);
+        }
+      }
       return frc;
     }
   }
@@ -1597,65 +1663,55 @@ cdd_c_inspect_schema_mysql(void *conn, const char *table_name,
     char *key_val = row[3];  /* PRI, MUL, etc */
 
     if (cdd_c_abstract_struct_init(&col_def) != C_ORM_OK) {
-      mysql_free_result(res);
-      return C_ORM_ERROR_MEMORY;
+      goto mysql_cleanup_err;
     }
 
     v_name.type = CDD_C_VARIANT_TYPE_STRING;
     v_name.value.s_val = name_val ? name_val : (char *)"";
     if (cdd_c_abstract_set(&col_def, "name", &v_name) != C_ORM_OK) {
-      c_orm_error_t frc = cdd_c_abstract_struct_free(&col_def);
-      mysql_free_result(res);
-      if (frc != C_ORM_OK) {
-        return frc;
-      }
-      return C_ORM_ERROR_MEMORY;
+      cdd_c_abstract_struct_free(&col_def);
+      goto mysql_cleanup_err;
     }
 
     v_type.type = CDD_C_VARIANT_TYPE_STRING;
     v_type.value.s_val = type_val ? type_val : (char *)"";
     if (cdd_c_abstract_set(&col_def, "type", &v_type) != C_ORM_OK) {
-      c_orm_error_t frc = cdd_c_abstract_struct_free(&col_def);
-      mysql_free_result(res);
-      if (frc != C_ORM_OK) {
-        return frc;
-      }
-      return C_ORM_ERROR_MEMORY;
+      cdd_c_abstract_struct_free(&col_def);
+      goto mysql_cleanup_err;
     }
 
     v_notnull.type = CDD_C_VARIANT_TYPE_INT;
     v_notnull.value.i_val = (null_val && strcmp(null_val, "YES") != 0) ? 1 : 0;
     if (cdd_c_abstract_set(&col_def, "notnull", &v_notnull) != C_ORM_OK) {
-      c_orm_error_t frc = cdd_c_abstract_struct_free(&col_def);
-      mysql_free_result(res);
-      if (frc != C_ORM_OK) {
-        return frc;
-      }
-      return C_ORM_ERROR_MEMORY;
+      cdd_c_abstract_struct_free(&col_def);
+      goto mysql_cleanup_err;
     }
 
     v_pk.type = CDD_C_VARIANT_TYPE_INT;
     v_pk.value.i_val = (key_val && strcmp(key_val, "PRI") == 0) ? 1 : 0;
     if (cdd_c_abstract_set(&col_def, "pk", &v_pk) != C_ORM_OK) {
-      c_orm_error_t frc = cdd_c_abstract_struct_free(&col_def);
-      mysql_free_result(res);
-      if (frc != C_ORM_OK) {
-        return frc;
-      }
-      return C_ORM_ERROR_MEMORY;
+      cdd_c_abstract_struct_free(&col_def);
+      goto mysql_cleanup_err;
     }
 
     if (cdd_c_abstract_struct_array_append(out_schema, &col_def) != C_ORM_OK) {
-      c_orm_error_t frc = cdd_c_abstract_struct_free(&col_def);
-      mysql_free_result(res);
-      if (frc != C_ORM_OK) {
-        return frc;
-      }
-      return C_ORM_ERROR_MEMORY;
+      cdd_c_abstract_struct_free(&col_def);
+      goto mysql_cleanup_err;
     }
   }
   mysql_free_result(res);
   return C_ORM_OK;
+
+mysql_cleanup_err:
+  mysql_free_result(res);
+  while (out_schema->count > orig_count) {
+    out_schema->count--;
+    cdd_c_abstract_struct_free(&out_schema->items[out_schema->count]);
+  }
+  if (orig_empty && out_schema->items) {
+    cdd_c_abstract_struct_array_free(out_schema);
+  }
+  return err_rc;
 #else
   {
     size_t u = ((size_t)conn ^ (size_t)table_name ^ (size_t)out_schema) * 0U;
@@ -1740,6 +1796,7 @@ cdd_c_inspect_schema_odbc(c_orm_db_t *db, const char *table_name,
         (c_orm_int64_t)cols[i].column_size,
         (c_orm_int64_t)cols[i].decimal_digits, cols[i].is_nullable ? 0 : 1);
     if (rc != C_ORM_OK) {
+      cdd_c_abstract_struct_array_free(out_schema);
       c_orm_odbc_free_column_list(cols, count);
       return rc;
     }

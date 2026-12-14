@@ -10,6 +10,7 @@
 
 /* clang-format off */
 #include "c_orm_safe_crt.h"
+#include "c_orm_fs.h"
 #include "migration_runner.h"
 #include "c_orm_api.h"
 #include "c_orm_migrations.h"
@@ -18,13 +19,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#if defined(_WIN32) || defined(_WIN64)
-#include <direct.h>
-#define MIG_MKDIR(p) _mkdir(p)
-#else
-#include <sys/stat.h>
-#define MIG_MKDIR(p) mkdir(p, 0777)
-#endif
 /* clang-format on */
 
 /** @brief Optional connection URL override set during `setup_test_database`. */
@@ -79,40 +73,14 @@ static c_orm_error_t mig_runner_connect_env(c_orm_db_t **out_db) {
 }
 
 /**
- * @brief Reads an entire SQL file into a `c-orm` heap buffer.
+ * @brief Reads an entire SQL file into a `c-orm` heap buffer via `c_orm_fs`.
  * @param filepath Path to the SQL file.
  * @param out_sql Output pointer receiving NUL-terminated file contents.
  * @return C_ORM_OK on success, or IO / memory error code.
  */
 static c_orm_error_t mig_runner_read_file(const char *filepath,
                                           char **out_sql) {
-  FILE *fp = NULL;
-  long fsize;
-  size_t ulen;
-  char *buf = NULL;
-  size_t nread;
-  c_orm_error_t rc;
-
-  rc = C_ORM_FOPEN(&fp, filepath, "rb");
-  if (rc != C_ORM_OK) {
-    return rc;
-  }
-  fseek(fp, 0, SEEK_END);
-  fsize = ftell(fp);
-  fseek(fp, 0, SEEK_SET);
-  ulen = fsize > 0 ? (size_t)fsize : 0;
-
-  rc = c_orm_system_malloc(ulen + 1, (void **)&buf);
-  if (rc != C_ORM_OK) {
-    fclose(fp);
-    return rc;
-  }
-
-  nread = ulen > 0 ? fread(buf, 1, ulen, fp) : 0;
-  fclose(fp);
-  buf[nread] = '\0';
-  *out_sql = buf;
-  return C_ORM_OK;
+  return c_orm_fs_read_file_text(filepath, out_sql, NULL);
 }
 
 /**
@@ -292,17 +260,19 @@ C_ORM_EXPORT c_orm_error_t create_migration_file(const char *migrations_dir,
   char ts_buf[24];
   size_t rlen = 0;
   size_t tlen = 0;
+  char *leaf_name = NULL;
   char *out_path = NULL;
-  size_t dlen;
   size_t nlen;
-  FILE *fp = NULL;
   c_orm_error_t rc;
 
   if (!migrations_dir || !migrations_dir[0] || !name || !name[0]) {
     return C_ORM_ERROR_VALIDATION;
   }
 
-  MIG_MKDIR(migrations_dir);
+  rc = c_orm_fs_create_directories(migrations_dir);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
 
   now_val = (unsigned long)time(NULL);
   do {
@@ -314,34 +284,25 @@ C_ORM_EXPORT c_orm_error_t create_migration_file(const char *migrations_dir,
   }
   ts_buf[tlen] = '\0';
 
-  dlen = strlen(migrations_dir);
   nlen = strlen(name);
+  rc = c_orm_system_malloc(tlen + 1U + nlen + 5U, (void **)&leaf_name);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
+  memcpy(leaf_name, ts_buf, tlen);
+  leaf_name[tlen] = '_';
+  memcpy(leaf_name + tlen + 1U, name, nlen);
+  memcpy(leaf_name + tlen + 1U + nlen, ".sql", 5U);
 
-  rc = c_orm_system_malloc(dlen + 1 + tlen + 1 + nlen + 5, (void **)&out_path);
+  rc = c_orm_fs_join_path(migrations_dir, leaf_name, &out_path);
+  c_orm_system_free(leaf_name);
   if (rc != C_ORM_OK) {
     return rc;
   }
 
-  memcpy(out_path, migrations_dir, dlen);
-  out_path[dlen] = '/';
-  memcpy(out_path + dlen + 1, ts_buf, tlen);
-  out_path[dlen + 1 + tlen] = '_';
-  memcpy(out_path + dlen + 1 + tlen + 1, name, nlen);
-  memcpy(out_path + dlen + 1 + tlen + 1 + nlen, ".sql", 5);
-
-  rc = C_ORM_FOPEN(&fp, out_path, "wb");
+  rc = c_orm_fs_write_file_text(out_path, "-- UP\n\n-- DOWN\n", 0, 0);
   c_orm_system_free(out_path);
-  if (rc != C_ORM_OK) {
-    return rc;
-  }
-
-  fputs("-- UP", fp);
-  fputc(10, fp);
-  fputc(10, fp);
-  fputs("-- DOWN", fp);
-  fputc(10, fp);
-  fclose(fp);
-  return C_ORM_OK;
+  return rc;
 }
 
 /**
@@ -375,6 +336,15 @@ C_ORM_EXPORT c_orm_error_t reset_database(const char *migrations_dir) {
   }
 
   return db->vtable->disconnect(db);
+}
+
+/**
+ * @brief Best-effort removal of a partial output file during error cleanup.
+ * @param filepath File path to unlink.
+ * @return C_ORM_OK on removal or missing file, or IO error code.
+ */
+static c_orm_error_t mig_runner_rm_cleanup_free(const char *filepath) {
+  return c_orm_fs_remove(filepath, NULL);
 }
 
 /**
@@ -416,6 +386,7 @@ C_ORM_EXPORT c_orm_error_t dump_schema(const char *out_filepath) {
         &q);
     if (rc != C_ORM_OK) {
       fclose(fp);
+      mig_runner_rm_cleanup_free(out_filepath);
       mig_runner_conn_cleanup_free(db);
       return rc;
     }
@@ -441,6 +412,7 @@ C_ORM_EXPORT c_orm_error_t dump_schema(const char *out_filepath) {
     fin_rc = db->vtable->finalize(q);
     if (fin_rc != C_ORM_OK) {
       fclose(fp);
+      mig_runner_rm_cleanup_free(out_filepath);
       mig_runner_conn_cleanup_free(db);
       return fin_rc;
     }
@@ -451,6 +423,7 @@ C_ORM_EXPORT c_orm_error_t dump_schema(const char *out_filepath) {
 
 dump_err:;
   fclose(fp);
+  mig_runner_rm_cleanup_free(out_filepath);
   mig_runner_stmt_cleanup_free(db, q);
   mig_runner_conn_cleanup_free(db);
   return rc;

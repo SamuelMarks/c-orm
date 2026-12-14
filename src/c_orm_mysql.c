@@ -90,6 +90,13 @@ __declspec(dllimport) void *__stdcall LoadLibraryA(const char *lpLibFileName);
  */
 __declspec(dllimport) void *__stdcall GetProcAddress(void *hModule,
                                                      const char *lpProcName);
+
+/**
+ * @brief Decrements the reference count of a loaded Win32 DLL module.
+ * @param hLibModule Handle to the loaded DLL module.
+ * @return Non-zero on success, or 0 on failure.
+ */
+__declspec(dllimport) int __stdcall FreeLibrary(void *hLibModule);
 #endif
 typedef struct st_mysql MYSQL;
 typedef struct st_mysql_stmt MYSQL_STMT;
@@ -502,15 +509,16 @@ static c_orm_error_t c_orm_load_libmysql(void) {
   MY_SYM(mysql_stmt_free_result);
   MY_SYM(mysql_stmt_error);
 #undef MY_SYM
-  if (!dyn_mysql_init || !dyn_mysql_real_connect || !dyn_mysql_close) {
-#if !defined(C_ORM_NO_THREADS)
-#if defined(_WIN32)
-    mysql_dyn_lock = 0;
-#else
-    pthread_mutex_unlock(&mysql_dyn_mutex);
-#endif
-#endif
-    return C_ORM_ERROR_CONNECTION;
+  if (!dyn_mysql_init || !dyn_mysql_real_connect || !dyn_mysql_close ||
+      !dyn_mysql_error || !dyn_mysql_insert_id || !dyn_mysql_stmt_init ||
+      !dyn_mysql_stmt_prepare || !dyn_mysql_stmt_param_count ||
+      !dyn_mysql_stmt_bind_param || !dyn_mysql_stmt_execute ||
+      !dyn_mysql_stmt_result_metadata || !dyn_mysql_num_fields ||
+      !dyn_mysql_free_result || !dyn_mysql_stmt_bind_result ||
+      !dyn_mysql_stmt_store_result || !dyn_mysql_stmt_fetch ||
+      !dyn_mysql_stmt_fetch_column || !dyn_mysql_stmt_close ||
+      !dyn_mysql_stmt_free_result || !dyn_mysql_stmt_error) {
+    goto load_fail;
   }
   loaded = 1;
 #if !defined(C_ORM_NO_THREADS)
@@ -521,6 +529,43 @@ static c_orm_error_t c_orm_load_libmysql(void) {
 #endif
 #endif
   return C_ORM_OK;
+
+load_fail:
+  dyn_mysql_init = NULL;
+  dyn_mysql_ssl_set = NULL;
+  dyn_mysql_real_connect = NULL;
+  dyn_mysql_close = NULL;
+  dyn_mysql_error = NULL;
+  dyn_mysql_insert_id = NULL;
+  dyn_mysql_stmt_init = NULL;
+  dyn_mysql_stmt_prepare = NULL;
+  dyn_mysql_stmt_param_count = NULL;
+  dyn_mysql_stmt_bind_param = NULL;
+  dyn_mysql_stmt_execute = NULL;
+  dyn_mysql_stmt_result_metadata = NULL;
+  dyn_mysql_num_fields = NULL;
+  dyn_mysql_fetch_field_direct = NULL;
+  dyn_mysql_free_result = NULL;
+  dyn_mysql_stmt_bind_result = NULL;
+  dyn_mysql_stmt_store_result = NULL;
+  dyn_mysql_stmt_fetch = NULL;
+  dyn_mysql_stmt_fetch_column = NULL;
+  dyn_mysql_stmt_close = NULL;
+  dyn_mysql_stmt_free_result = NULL;
+  dyn_mysql_stmt_error = NULL;
+#if defined(_WIN32)
+  FreeLibrary(h);
+#else
+  dlclose(h);
+#endif
+#if !defined(C_ORM_NO_THREADS)
+#if defined(_WIN32)
+  mysql_dyn_lock = 0;
+#else
+  pthread_mutex_unlock(&mysql_dyn_mutex);
+#endif
+#endif
+  return C_ORM_ERROR_CONNECTION;
 }
 #define mysql_init dyn_mysql_init
 #define mysql_ssl_set dyn_mysql_ssl_set
@@ -847,21 +892,108 @@ static c_orm_error_t mysql_drv_prepare(c_orm_db_t *db, const char *sql,
  * @param index 1-based parameter ordinal.
  * @return C_ORM_OK on success, or C_ORM_ERROR_BIND on invalid index/handle.
  */
+/**
+ * @brief Releases any owned heap buffer on a MySQL parameter slot and resets it
+ * to SQL NULL.
+ * @param q_data Active MySQL query state.
+ * @param idx0 Zero-based parameter slot index.
+ * @return C_ORM_OK on success, or allocator free error code.
+ */
+static c_orm_error_t
+mysql_param_slot_cleanup_free(struct mysql_query_data *q_data, int idx0) {
+  c_orm_error_t rc = C_ORM_OK;
+  MYSQL_BIND *b = &q_data->bind_params[idx0];
+  if (b->buffer) {
+    rc = c_orm_system_free(b->buffer);
+  }
+  memset(b, 0, sizeof(*b));
+  b->buffer_type = MYSQL_TYPE_NULL;
+  q_data->param_is_null[idx0] = 1;
+  b->is_null = &q_data->param_is_null[idx0];
+  return rc;
+}
+
+/**
+ * @brief Releases all result-bind arrays and column buffers on a MySQL query
+ * without early return.
+ * @param q_data Active MySQL query state.
+ * @return C_ORM_OK on success, or the first allocator free error code.
+ */
+static c_orm_error_t
+mysql_result_binds_cleanup_free(struct mysql_query_data *q_data) {
+  c_orm_error_t rc = C_ORM_OK;
+  c_orm_error_t frc;
+  int i;
+
+  if (q_data->result_col_count > 0) {
+    for (i = 0; i < q_data->result_col_count; i++) {
+      if (q_data->result_buffers && q_data->result_buffers[i]) {
+        frc = c_orm_system_free(q_data->result_buffers[i]);
+        if (frc != C_ORM_OK && rc == C_ORM_OK) {
+          rc = frc;
+        }
+      }
+      if (q_data->result_col_names && q_data->result_col_names[i]) {
+        frc = c_orm_system_free(q_data->result_col_names[i]);
+        if (frc != C_ORM_OK && rc == C_ORM_OK) {
+          rc = frc;
+        }
+      }
+    }
+  }
+  if (q_data->result_buffers) {
+    frc = c_orm_system_free(q_data->result_buffers);
+    if (frc != C_ORM_OK && rc == C_ORM_OK) {
+      rc = frc;
+    }
+    q_data->result_buffers = NULL;
+  }
+  if (q_data->result_col_names) {
+    frc = c_orm_system_free(q_data->result_col_names);
+    if (frc != C_ORM_OK && rc == C_ORM_OK) {
+      rc = frc;
+    }
+    q_data->result_col_names = NULL;
+  }
+  if (q_data->result_binds) {
+    frc = c_orm_system_free(q_data->result_binds);
+    if (frc != C_ORM_OK && rc == C_ORM_OK) {
+      rc = frc;
+    }
+    q_data->result_binds = NULL;
+  }
+  if (q_data->result_is_null) {
+    frc = c_orm_system_free(q_data->result_is_null);
+    if (frc != C_ORM_OK && rc == C_ORM_OK) {
+      rc = frc;
+    }
+    q_data->result_is_null = NULL;
+  }
+  if (q_data->result_length) {
+    frc = c_orm_system_free(q_data->result_length);
+    if (frc != C_ORM_OK && rc == C_ORM_OK) {
+      rc = frc;
+    }
+    q_data->result_length = NULL;
+  }
+  q_data->result_col_count = 0;
+  return rc;
+}
+
+/**
+ * @brief Binds a SQL NULL parameter at `index` on a MySQL prepared statement.
+ * @param query Active MySQL query handle.
+ * @param index 1-based parameter index.
+ * @return C_ORM_OK on success, or C_ORM_ERROR_BIND on invalid index/handle.
+ */
 static c_orm_error_t mysql_drv_bind_null(c_orm_query_t *query, int index) {
   mysql_stmt_t *stmt = (mysql_stmt_t *)query;
-  int i;
-  MYSQL_BIND *b;
 
   if (!stmt || !stmt->data || index < 1 || index > stmt->data->param_count) {
     return C_ORM_ERROR_BIND;
   }
 
-  i = index - 1;
-  b = &stmt->data->bind_params[i];
-  b->buffer_type = MYSQL_TYPE_NULL;
-  b->is_null = &stmt->data->param_is_null[i];
-  *b->is_null = 1;
-  return C_ORM_OK;
+  return mysql_param_slot_cleanup_free(stmt->data, index - 1);
 }
 
 /**
@@ -876,22 +1008,24 @@ static c_orm_error_t mysql_drv_bind_int32(c_orm_query_t *query, int index,
   mysql_stmt_t *stmt = (mysql_stmt_t *)query;
   int i;
   MYSQL_BIND *b;
+  c_orm_error_t rc;
 
   if (!stmt || !stmt->data || index < 1 || index > stmt->data->param_count) {
     return C_ORM_ERROR_BIND;
   }
 
   i = index - 1;
-  b = &stmt->data->bind_params[i];
-  b->buffer_type = MYSQL_TYPE_LONG;
-  if (!b->buffer) {
-    c_orm_error_t rc = c_orm_system_malloc(sizeof(int32_t), &b->buffer);
-    if (rc != C_ORM_OK) {
-      return rc;
-    }
+  rc = mysql_param_slot_cleanup_free(stmt->data, i);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
+  b = &stmt->data->bind_params[i];
+  rc = c_orm_system_malloc(sizeof(int32_t), &b->buffer);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
+  b->buffer_type = MYSQL_TYPE_LONG;
   *(int32_t *)b->buffer = val;
-  b->is_null = &stmt->data->param_is_null[i];
   *b->is_null = 0;
   return C_ORM_OK;
 }
@@ -908,22 +1042,24 @@ static c_orm_error_t mysql_drv_bind_int64(c_orm_query_t *query, int index,
   mysql_stmt_t *stmt = (mysql_stmt_t *)query;
   int i;
   MYSQL_BIND *b;
+  c_orm_error_t rc;
 
   if (!stmt || !stmt->data || index < 1 || index > stmt->data->param_count) {
     return C_ORM_ERROR_BIND;
   }
 
   i = index - 1;
-  b = &stmt->data->bind_params[i];
-  b->buffer_type = MYSQL_TYPE_LONGLONG;
-  if (!b->buffer) {
-    c_orm_error_t rc = c_orm_system_malloc(sizeof(int64_t), &b->buffer);
-    if (rc != C_ORM_OK) {
-      return rc;
-    }
+  rc = mysql_param_slot_cleanup_free(stmt->data, i);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
+  b = &stmt->data->bind_params[i];
+  rc = c_orm_system_malloc(sizeof(int64_t), &b->buffer);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
+  b->buffer_type = MYSQL_TYPE_LONGLONG;
   *(int64_t *)b->buffer = val;
-  b->is_null = &stmt->data->param_is_null[i];
   *b->is_null = 0;
   return C_ORM_OK;
 }
@@ -941,22 +1077,24 @@ static c_orm_error_t mysql_drv_bind_double(c_orm_query_t *query, int index,
   mysql_stmt_t *stmt = (mysql_stmt_t *)query;
   int i;
   MYSQL_BIND *b;
+  c_orm_error_t rc;
 
   if (!stmt || !stmt->data || index < 1 || index > stmt->data->param_count) {
     return C_ORM_ERROR_BIND;
   }
 
   i = index - 1;
-  b = &stmt->data->bind_params[i];
-  b->buffer_type = MYSQL_TYPE_DOUBLE;
-  if (!b->buffer) {
-    c_orm_error_t rc = c_orm_system_malloc(sizeof(double), &b->buffer);
-    if (rc != C_ORM_OK) {
-      return rc;
-    }
+  rc = mysql_param_slot_cleanup_free(stmt->data, i);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
+  b = &stmt->data->bind_params[i];
+  rc = c_orm_system_malloc(sizeof(double), &b->buffer);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
+  b->buffer_type = MYSQL_TYPE_DOUBLE;
   *(double *)b->buffer = val;
-  b->is_null = &stmt->data->param_is_null[i];
   *b->is_null = 0;
   return C_ORM_OK;
 }
@@ -985,16 +1123,11 @@ static c_orm_error_t mysql_drv_bind_string(c_orm_query_t *query, int index,
 
   i = index - 1;
   len = strlen(val);
-  b = &stmt->data->bind_params[i];
-
-  b->buffer_type = MYSQL_TYPE_STRING;
-  if (b->buffer) {
-    rc = c_orm_system_free(b->buffer);
-    b->buffer = NULL;
-    if (rc != C_ORM_OK) {
-      return rc;
-    }
+  rc = mysql_param_slot_cleanup_free(stmt->data, i);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
+  b = &stmt->data->bind_params[i];
 
   rc = c_orm_system_malloc(len + 1, &b->buffer);
   if (rc != C_ORM_OK) {
@@ -1003,10 +1136,11 @@ static c_orm_error_t mysql_drv_bind_string(c_orm_query_t *query, int index,
 
   rc = C_ORM_STRCPY((char *)b->buffer, len + 1, val);
   if (rc != C_ORM_OK) {
+    mysql_param_slot_cleanup_free(stmt->data, i);
     return rc;
   }
+  b->buffer_type = MYSQL_TYPE_STRING;
   b->buffer_length = (unsigned long)len;
-  b->is_null = &stmt->data->param_is_null[i];
   *b->is_null = 0;
   return C_ORM_OK;
 }
@@ -1029,32 +1163,30 @@ static c_orm_error_t mysql_drv_bind_blob(c_orm_query_t *query, int index,
   if (!stmt || !stmt->data || index < 1 || index > stmt->data->param_count) {
     return C_ORM_ERROR_BIND;
   }
+  if (!val && size > 0) {
+    return C_ORM_ERROR_BIND;
+  }
   if (!val && size == 0) {
     return mysql_drv_bind_null(query, index);
   }
 
   i = index - 1;
-  b = &stmt->data->bind_params[i];
-
-  b->buffer_type = MYSQL_TYPE_BLOB;
-  if (b->buffer) {
-    rc = c_orm_system_free(b->buffer);
-    b->buffer = NULL;
-    if (rc != C_ORM_OK) {
-      return rc;
-    }
+  rc = mysql_param_slot_cleanup_free(stmt->data, i);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
+  b = &stmt->data->bind_params[i];
 
   rc = c_orm_system_malloc(size > 0 ? size : 1, &b->buffer);
   if (rc != C_ORM_OK) {
     return rc;
   }
 
-  if (size > 0 && val) {
+  if (size > 0) {
     memcpy(b->buffer, val, size);
   }
+  b->buffer_type = MYSQL_TYPE_BLOB;
   b->buffer_length = (unsigned long)size;
-  b->is_null = &stmt->data->param_is_null[i];
   *b->is_null = 0;
   return C_ORM_OK;
 }
@@ -1069,6 +1201,8 @@ static c_orm_error_t init_result_binds(struct mysql_query_data *q_data) {
   int i;
   c_orm_error_t rc;
 
+  mysql_result_binds_cleanup_free(q_data);
+
   meta = mysql_stmt_result_metadata(q_data->stmt);
   if (!meta) {
     q_data->result_col_count = 0;
@@ -1082,33 +1216,28 @@ static c_orm_error_t init_result_binds(struct mysql_query_data *q_data) {
         c_orm_system_calloc((size_t)q_data->result_col_count,
                             sizeof(MYSQL_BIND), (void **)&q_data->result_binds);
     if (rc != C_ORM_OK) {
-      mysql_free_result(meta);
-      return rc;
+      goto cleanup;
     }
     rc = c_orm_system_calloc((size_t)q_data->result_col_count, sizeof(my_bool),
                              (void **)&q_data->result_is_null);
     if (rc != C_ORM_OK) {
-      mysql_free_result(meta);
-      return rc;
+      goto cleanup;
     }
     rc = c_orm_system_calloc((size_t)q_data->result_col_count,
                              sizeof(unsigned long),
                              (void **)&q_data->result_length);
     if (rc != C_ORM_OK) {
-      mysql_free_result(meta);
-      return rc;
+      goto cleanup;
     }
     rc = c_orm_system_calloc((size_t)q_data->result_col_count, sizeof(char *),
                              (void **)&q_data->result_buffers);
     if (rc != C_ORM_OK) {
-      mysql_free_result(meta);
-      return rc;
+      goto cleanup;
     }
     rc = c_orm_system_calloc((size_t)q_data->result_col_count, sizeof(char *),
                              (void **)&q_data->result_col_names);
     if (rc != C_ORM_OK) {
-      mysql_free_result(meta);
-      return rc;
+      goto cleanup;
     }
 
     for (i = 0; i < q_data->result_col_count; i++) {
@@ -1121,11 +1250,9 @@ static c_orm_error_t init_result_binds(struct mysql_query_data *q_data) {
       fld = mysql_fetch_field_direct(meta, (unsigned int)i);
 #endif
       if (fld && fld->name) {
-        c_orm_error_t drc =
-            c_orm_strdup(fld->name, &q_data->result_col_names[i]);
-        if (drc != C_ORM_OK) {
-          mysql_free_result(meta);
-          return drc;
+        rc = c_orm_strdup(fld->name, &q_data->result_col_names[i]);
+        if (rc != C_ORM_OK) {
+          goto cleanup;
         }
       }
       q_data->result_buffers[i] = NULL;
@@ -1137,15 +1264,24 @@ static c_orm_error_t init_result_binds(struct mysql_query_data *q_data) {
     }
 
     mysql_free_result(meta);
+    meta = NULL;
 
     if (mysql_stmt_bind_result(q_data->stmt, q_data->result_binds)) {
-      return C_ORM_ERROR_STEP;
+      rc = C_ORM_ERROR_STEP;
+      goto cleanup;
     }
     return C_ORM_OK;
   }
 
   mysql_free_result(meta);
   return C_ORM_OK;
+
+cleanup:
+  if (meta) {
+    mysql_free_result(meta);
+  }
+  mysql_result_binds_cleanup_free(q_data);
+  return rc;
 }
 
 /**
@@ -1227,10 +1363,12 @@ static c_orm_error_t mysql_drv_step(c_orm_query_t *query, int *out_has_row) {
               C_ORM_SPRINTF(log_msg, sizeof(log_msg),
                             "SLOW QUERY (%.2fms): mysql_stmt", elapsed);
           if (lrc != C_ORM_OK) {
+            mysql_stmt_free_result(q_data->stmt);
             return lrc;
           }
           lrc = q_data->db->log_cb(log_msg, q_data->db->log_user_data);
           if (lrc != C_ORM_OK) {
+            mysql_stmt_free_result(q_data->stmt);
             return lrc;
           }
         }
@@ -1242,6 +1380,7 @@ static c_orm_error_t mysql_drv_step(c_orm_query_t *query, int *out_has_row) {
       if (irc != C_ORM_OK) {
         c_orm_error_t err_rc =
             set_error(q_data->db, mysql_stmt_error(q_data->stmt));
+        mysql_stmt_free_result(q_data->stmt);
         if (err_rc != C_ORM_OK) {
           return err_rc;
         }
@@ -1253,6 +1392,8 @@ static c_orm_error_t mysql_drv_step(c_orm_query_t *query, int *out_has_row) {
       if (mysql_stmt_store_result(q_data->stmt)) {
         c_orm_error_t err_rc =
             set_error(q_data->db, mysql_stmt_error(q_data->stmt));
+        mysql_stmt_free_result(q_data->stmt);
+        mysql_result_binds_cleanup_free(q_data);
         if (err_rc != C_ORM_OK) {
           return err_rc;
         }
@@ -1281,6 +1422,7 @@ static c_orm_error_t mysql_drv_step(c_orm_query_t *query, int *out_has_row) {
         }
         if (!q_data->result_is_null[col_i]) {
           unsigned long len = q_data->result_length[col_i];
+          int fc_rc;
           c_orm_error_t mrc = c_orm_system_malloc(
               len + 1, (void **)&q_data->result_buffers[col_i]);
           if (mrc != C_ORM_OK) {
@@ -1288,19 +1430,22 @@ static c_orm_error_t mysql_drv_step(c_orm_query_t *query, int *out_has_row) {
           }
           q_data->result_binds[col_i].buffer = q_data->result_buffers[col_i];
           q_data->result_binds[col_i].buffer_length = len + 1;
-          if (mysql_stmt_fetch_column(q_data->stmt,
-                                      &q_data->result_binds[col_i],
-                                      (unsigned int)col_i, 0) != 0) {
+          fc_rc = mysql_stmt_fetch_column(q_data->stmt,
+                                          &q_data->result_binds[col_i],
+                                          (unsigned int)col_i, 0);
+          q_data->result_binds[col_i].buffer = NULL;
+          q_data->result_binds[col_i].buffer_length = 0;
+          if (fc_rc != 0) {
             c_orm_error_t err_rc =
                 set_error(q_data->db, mysql_stmt_error(q_data->stmt));
+            c_orm_system_free(q_data->result_buffers[col_i]);
+            q_data->result_buffers[col_i] = NULL;
             if (err_rc != C_ORM_OK) {
               return err_rc;
             }
             return C_ORM_ERROR_STEP;
           }
           q_data->result_buffers[col_i][len] = '\0';
-          q_data->result_binds[col_i].buffer = NULL;
-          q_data->result_binds[col_i].buffer_length = 0;
         }
       }
       *out_has_row = 1;
@@ -1490,7 +1635,7 @@ static c_orm_error_t mysql_drv_finalize(c_orm_query_t *query) {
     if (stmt->data->stmt) {
       mysql_stmt_close(stmt->data->stmt);
     }
-    if (stmt->data->param_count > 0) {
+    if (stmt->data->param_count > 0 && stmt->data->bind_params) {
       for (i = 0; i < stmt->data->param_count; i++) {
         if (stmt->data->bind_params[i].buffer) {
           frc = c_orm_system_free(stmt->data->bind_params[i].buffer);
@@ -1499,50 +1644,22 @@ static c_orm_error_t mysql_drv_finalize(c_orm_query_t *query) {
           }
         }
       }
+    }
+    if (stmt->data->bind_params) {
       frc = c_orm_system_free(stmt->data->bind_params);
       if (frc != C_ORM_OK && rc == C_ORM_OK) {
         rc = frc;
       }
+    }
+    if (stmt->data->param_is_null) {
       frc = c_orm_system_free(stmt->data->param_is_null);
       if (frc != C_ORM_OK && rc == C_ORM_OK) {
         rc = frc;
       }
     }
-    if (stmt->data->result_col_count > 0) {
-      for (i = 0; i < stmt->data->result_col_count; i++) {
-        if (stmt->data->result_buffers) {
-          frc = c_orm_system_free(stmt->data->result_buffers[i]);
-          if (frc != C_ORM_OK && rc == C_ORM_OK) {
-            rc = frc;
-          }
-        }
-        if (stmt->data->result_col_names) {
-          frc = c_orm_system_free(stmt->data->result_col_names[i]);
-          if (frc != C_ORM_OK && rc == C_ORM_OK) {
-            rc = frc;
-          }
-        }
-      }
-      frc = c_orm_system_free(stmt->data->result_buffers);
-      if (frc != C_ORM_OK && rc == C_ORM_OK) {
-        rc = frc;
-      }
-      frc = c_orm_system_free(stmt->data->result_col_names);
-      if (frc != C_ORM_OK && rc == C_ORM_OK) {
-        rc = frc;
-      }
-      frc = c_orm_system_free(stmt->data->result_binds);
-      if (frc != C_ORM_OK && rc == C_ORM_OK) {
-        rc = frc;
-      }
-      frc = c_orm_system_free(stmt->data->result_is_null);
-      if (frc != C_ORM_OK && rc == C_ORM_OK) {
-        rc = frc;
-      }
-      frc = c_orm_system_free(stmt->data->result_length);
-      if (frc != C_ORM_OK && rc == C_ORM_OK) {
-        rc = frc;
-      }
+    frc = mysql_result_binds_cleanup_free(stmt->data);
+    if (frc != C_ORM_OK && rc == C_ORM_OK) {
+      rc = frc;
     }
     frc = c_orm_system_free(stmt->data);
     if (frc != C_ORM_OK && rc == C_ORM_OK) {
@@ -1573,49 +1690,19 @@ static c_orm_error_t mysql_drv_reset(c_orm_query_t *query) {
 
   if (stmt->data->has_result) {
     mysql_stmt_free_result(stmt->data->stmt);
-    if (stmt->data->result_col_count > 0) {
-      for (i = 0; i < stmt->data->result_col_count; i++) {
-        if (stmt->data->result_buffers) {
-          frc = c_orm_system_free(stmt->data->result_buffers[i]);
-          if (frc != C_ORM_OK && rc == C_ORM_OK) {
-            rc = frc;
-          }
-        }
-        if (stmt->data->result_col_names) {
-          frc = c_orm_system_free(stmt->data->result_col_names[i]);
-          if (frc != C_ORM_OK && rc == C_ORM_OK) {
-            rc = frc;
-          }
-        }
-      }
-      frc = c_orm_system_free(stmt->data->result_buffers);
-      if (frc != C_ORM_OK && rc == C_ORM_OK) {
-        rc = frc;
-      }
-      frc = c_orm_system_free(stmt->data->result_col_names);
-      if (frc != C_ORM_OK && rc == C_ORM_OK) {
-        rc = frc;
-      }
-      frc = c_orm_system_free(stmt->data->result_binds);
-      if (frc != C_ORM_OK && rc == C_ORM_OK) {
-        rc = frc;
-      }
-      frc = c_orm_system_free(stmt->data->result_is_null);
-      if (frc != C_ORM_OK && rc == C_ORM_OK) {
-        rc = frc;
-      }
-      frc = c_orm_system_free(stmt->data->result_length);
-      if (frc != C_ORM_OK && rc == C_ORM_OK) {
-        rc = frc;
-      }
-      stmt->data->result_buffers = NULL;
-      stmt->data->result_col_names = NULL;
-      stmt->data->result_binds = NULL;
-      stmt->data->result_is_null = NULL;
-      stmt->data->result_length = NULL;
-      stmt->data->result_col_count = 0;
-    }
     stmt->data->has_result = 0;
+  }
+  frc = mysql_result_binds_cleanup_free(stmt->data);
+  if (frc != C_ORM_OK && rc == C_ORM_OK) {
+    rc = frc;
+  }
+  if (stmt->data->bind_params && stmt->data->param_is_null) {
+    for (i = 0; i < stmt->data->param_count; i++) {
+      frc = mysql_param_slot_cleanup_free(stmt->data, i);
+      if (frc != C_ORM_OK && rc == C_ORM_OK) {
+        rc = frc;
+      }
+    }
   }
   return rc;
 }

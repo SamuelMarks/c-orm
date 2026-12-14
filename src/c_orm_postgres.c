@@ -91,6 +91,13 @@ __declspec(dllimport) void *__stdcall LoadLibraryA(const char *lpLibFileName);
  */
 __declspec(dllimport) void *__stdcall GetProcAddress(void *hModule,
                                                      const char *lpProcName);
+
+/**
+ * @brief Decrements the reference count of a loaded Win32 DLL module.
+ * @param hLibModule Handle to the loaded DLL module.
+ * @return Non-zero on success, or 0 on failure.
+ */
+__declspec(dllimport) int __stdcall FreeLibrary(void *hLibModule);
 #endif
 typedef struct pg_conn PGconn;
 typedef struct pg_result PGresult;
@@ -438,16 +445,11 @@ static c_orm_error_t c_orm_load_libpq(void) {
   PG_SYM(lo_write, void *);
   PG_SYM(lo_close, void *);
 #undef PG_SYM
-  if (!dyn_PQconnectdb || !dyn_PQexec || !dyn_PQfinish || !dyn_PQnfields ||
-      !dyn_PQfname) {
-#if !defined(C_ORM_NO_THREADS)
-#if defined(_WIN32)
-    pg_dyn_lock = 0;
-#else
-    pthread_mutex_unlock(&pg_dyn_mutex);
-#endif
-#endif
-    return C_ORM_ERROR_CONNECTION;
+  if (!dyn_PQconnectdb || !dyn_PQstatus || !dyn_PQerrorMessage ||
+      !dyn_PQfinish || !dyn_PQprepare || !dyn_PQexecPrepared || !dyn_PQexec ||
+      !dyn_PQresultStatus || !dyn_PQclear || !dyn_PQntuples || !dyn_PQnfields ||
+      !dyn_PQfname || !dyn_PQgetvalue || !dyn_PQgetlength || !dyn_PQgetisnull) {
+    goto load_fail;
   }
   loaded = 1;
 #if !defined(C_ORM_NO_THREADS)
@@ -458,6 +460,41 @@ static c_orm_error_t c_orm_load_libpq(void) {
 #endif
 #endif
   return C_ORM_OK;
+
+load_fail:
+  dyn_PQconnectdb = NULL;
+  dyn_PQstatus = NULL;
+  dyn_PQerrorMessage = NULL;
+  dyn_PQfinish = NULL;
+  dyn_PQprepare = NULL;
+  dyn_PQexecPrepared = NULL;
+  dyn_PQexec = NULL;
+  dyn_PQresultStatus = NULL;
+  dyn_PQclear = NULL;
+  dyn_PQntuples = NULL;
+  dyn_PQnfields = NULL;
+  dyn_PQfname = NULL;
+  dyn_PQgetvalue = NULL;
+  dyn_PQgetlength = NULL;
+  dyn_PQgetisnull = NULL;
+  dyn_lo_creat = NULL;
+  dyn_lo_open = NULL;
+  dyn_lo_read = NULL;
+  dyn_lo_write = NULL;
+  dyn_lo_close = NULL;
+#if defined(_WIN32)
+  FreeLibrary(h);
+#else
+  dlclose(h);
+#endif
+#if !defined(C_ORM_NO_THREADS)
+#if defined(_WIN32)
+  pg_dyn_lock = 0;
+#else
+  pthread_mutex_unlock(&pg_dyn_mutex);
+#endif
+#endif
+  return C_ORM_ERROR_CONNECTION;
 }
 #define PQconnectdb dyn_PQconnectdb
 #define PQstatus dyn_PQstatus
@@ -587,6 +624,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_postgres_connect(const char *url,
     LOG_DEBUG("postgres_connect: invalid args");
     return C_ORM_ERROR_MEMORY;
   }
+  *out_db = NULL;
 
 #ifdef C_ORM_POSTGRESQL_DYNAMIC
   rc = c_orm_load_libpq();
@@ -733,6 +771,7 @@ static c_orm_error_t postgres_prepare(c_orm_db_t *db, const char *sql,
     LOG_DEBUG("postgres_prepare: invalid args");
     return C_ORM_ERROR_MEMORY;
   }
+  *out_query = NULL;
   db_data = (struct postgres_db_data *)db->driver_data;
 
   if (db->log_cb) {
@@ -798,58 +837,27 @@ static c_orm_error_t postgres_prepare(c_orm_db_t *db, const char *sql,
   q_data->query_string = new_sql;
 
   q_data->stmt_name = NULL;
-  rc = c_orm_system_malloc(strlen(stmt_name) + 1, (void **)&q_data->stmt_name);
+  rc = c_orm_strdup(stmt_name, &q_data->stmt_name);
   if (rc != C_ORM_OK) {
-    char dealloc_sql[128];
-    PGresult *dres;
-    C_ORM_SPRINTF(dealloc_sql, sizeof(dealloc_sql), "DEALLOCATE %s", stmt_name);
-    dres = PQexec(db_data->conn, dealloc_sql);
-    if (dres) {
-      PQclear(dres);
-    }
-    c_orm_system_free(q_data);
-    c_orm_system_free(stmt);
-    c_orm_system_free(new_sql);
-    return rc;
+    goto cleanup_server_stmt;
   }
-  C_ORM_STRCPY(q_data->stmt_name, strlen(stmt_name) + 1, stmt_name);
 
   q_data->param_count = param_count;
   if (param_count > 0) {
     rc = c_orm_system_calloc((size_t)param_count, sizeof(char *),
                              (void **)&q_data->param_values);
     if (rc != C_ORM_OK) {
-      goto param_alloc_err;
+      goto cleanup_server_stmt;
     }
     rc = c_orm_system_calloc((size_t)param_count, sizeof(int),
                              (void **)&q_data->param_lengths);
     if (rc != C_ORM_OK) {
-      goto param_alloc_err;
+      goto cleanup_server_stmt;
     }
     rc = c_orm_system_calloc((size_t)param_count, sizeof(int),
                              (void **)&q_data->param_formats);
     if (rc != C_ORM_OK) {
-    param_alloc_err: {
-      char dealloc_sql[128];
-      PGresult *dres;
-      C_ORM_SPRINTF(dealloc_sql, sizeof(dealloc_sql), "DEALLOCATE %s",
-                    stmt_name);
-      dres = PQexec(db_data->conn, dealloc_sql);
-      if (dres) {
-        PQclear(dres);
-      }
-      if (q_data->param_values)
-        c_orm_system_free(q_data->param_values);
-      if (q_data->param_lengths)
-        c_orm_system_free(q_data->param_lengths);
-      if (q_data->param_formats)
-        c_orm_system_free(q_data->param_formats);
-      c_orm_system_free(q_data->stmt_name);
-      c_orm_system_free(q_data);
-      c_orm_system_free(stmt);
-      c_orm_system_free(new_sql);
-      return rc;
-    }
+      goto cleanup_server_stmt;
     }
   }
 
@@ -862,6 +870,26 @@ static c_orm_error_t postgres_prepare(c_orm_db_t *db, const char *sql,
 
   LOG_DEBUG("postgres_prepare: exit");
   return C_ORM_OK;
+
+cleanup_server_stmt: {
+  char dealloc_sql[128];
+  PGresult *dres = NULL;
+  if (C_ORM_SPRINTF(dealloc_sql, sizeof(dealloc_sql), "DEALLOCATE %s",
+                    stmt_name) == C_ORM_OK) {
+    dres = PQexec(db_data->conn, dealloc_sql);
+  }
+  if (dres) {
+    PQclear(dres);
+  }
+  c_orm_system_free(q_data->param_values);
+  c_orm_system_free(q_data->param_lengths);
+  c_orm_system_free(q_data->param_formats);
+  c_orm_system_free(q_data->stmt_name);
+  c_orm_system_free(q_data);
+  c_orm_system_free(stmt);
+  c_orm_system_free(new_sql);
+  return rc;
+}
 }
 
 /**
@@ -1003,6 +1031,9 @@ static c_orm_error_t postgres_bind_blob(c_orm_query_t *query, int index,
   if (!stmt || !stmt->data || index < 1 || index > stmt->data->param_count) {
     return C_ORM_ERROR_BIND;
   }
+  if (!val && size > 0) {
+    return C_ORM_ERROR_BIND;
+  }
   rc = free_param(stmt->data, index);
   if (rc != C_ORM_OK) {
     return rc;
@@ -1100,14 +1131,22 @@ static c_orm_error_t postgres_step(c_orm_query_t *query, int *out_has_row) {
         q_data->db->telemetry.slow_queries_logged++;
         if (q_data->db->log_cb) {
           char log_msg[512];
-          c_orm_error_t lrc =
-              C_ORM_SPRINTF(log_msg, sizeof(log_msg), "SLOW QUERY (%.2fms): %s",
-                            elapsed, q_data->stmt_name);
+          c_orm_error_t lrc = C_ORM_SPRINTF(
+              log_msg, sizeof(log_msg), "SLOW QUERY (%.2fms): %.440s", elapsed,
+              q_data->stmt_name ? q_data->stmt_name : "");
           if (lrc != C_ORM_OK) {
+            if (q_data->res) {
+              PQclear(q_data->res);
+              q_data->res = NULL;
+            }
             return lrc;
           }
           lrc = q_data->db->log_cb(log_msg, q_data->db->log_user_data);
           if (lrc != C_ORM_OK) {
+            if (q_data->res) {
+              PQclear(q_data->res);
+              q_data->res = NULL;
+            }
             return lrc;
           }
         }
@@ -1397,6 +1436,7 @@ static c_orm_error_t postgres_finalize(c_orm_query_t *query) {
  */
 static c_orm_error_t postgres_reset(c_orm_query_t *query) {
   postgres_stmt_t *stmt = (postgres_stmt_t *)query;
+  c_orm_error_t rc = C_ORM_OK;
   int i;
 
   if (!stmt || !stmt->data) {
@@ -1408,13 +1448,13 @@ static c_orm_error_t postgres_reset(c_orm_query_t *query) {
   }
   for (i = 0; i < stmt->data->param_count; i++) {
     c_orm_error_t prc = free_param(stmt->data, i + 1);
-    if (prc != C_ORM_OK) {
-      return prc;
+    if (prc != C_ORM_OK && rc == C_ORM_OK) {
+      rc = prc;
     }
   }
   stmt->data->current_row = 0;
   stmt->data->row_count = 0;
-  return C_ORM_OK;
+  return rc;
 }
 
 /**

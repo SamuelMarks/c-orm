@@ -13,7 +13,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if !defined(_WIN32) && !defined(_WIN64)
+#if defined(__DOS__) || defined(MSDOS) || defined(_DOS)
+#include <time.h>
+#elif !defined(_WIN32) && !defined(_WIN64)
 #include <sys/time.h>
 #endif
 /* clang-format on */
@@ -1140,15 +1142,16 @@ static c_orm_error_t mem_disconnect(c_orm_db_t *db) {
   ctx = (c_orm_memory_db_t *)db->driver_data;
   if (ctx) {
     rc = mem_table_list_free(ctx->tables);
+    ctx->tables = NULL;
     frc = mem_table_list_free(ctx->tx_snapshot);
+    ctx->tx_snapshot = NULL;
     if (frc != C_ORM_OK && rc == C_ORM_OK)
       rc = frc;
-    cache_rc = c_orm_disable_statement_caching(db);
-    if (cache_rc != C_ORM_OK) {
-      c_orm_system_free(ctx);
-      c_orm_system_free(db);
-      return (rc != C_ORM_OK) ? rc : cache_rc;
-    }
+  }
+  cache_rc = c_orm_disable_statement_caching(db);
+  if (cache_rc != C_ORM_OK && rc == C_ORM_OK)
+    rc = cache_rc;
+  if (ctx) {
     frc = c_orm_system_free(ctx);
     if (frc != C_ORM_OK && rc == C_ORM_OK)
       rc = frc;
@@ -1525,6 +1528,20 @@ static c_orm_error_t mem_bind_double(c_orm_query_t *query, int index,
 }
 
 /**
+ * @brief Releases and clears a bound parameter slot after a failed bind copy.
+ * @param query In-memory query handle.
+ * @param index 1-based parameter ordinal.
+ * @return C_ORM_OK on success, or cell free error code.
+ */
+static c_orm_error_t mem_drop_bound_cell_cleanup_free(c_orm_query_t *query,
+                                                      int index) {
+  c_orm_memory_query_t *q = (c_orm_memory_query_t *)query;
+  mem_cell_t *c = (mem_cell_t *)q->bound_params[index - 1];
+  q->bound_params[index - 1] = NULL;
+  return mem_cell_free(c);
+}
+
+/**
  * @brief Binds a string parameter.
  * @param query Query handle.
  * @param index 1-based parameter index.
@@ -1541,7 +1558,11 @@ static c_orm_error_t mem_bind_string(c_orm_query_t *query, int index,
   }
   cell->type = MEM_VAL_STRING;
   if (val) {
-    return C_ORM_STRDUP(val, &cell->s);
+    rc = C_ORM_STRDUP(val, &cell->s);
+    if (rc != C_ORM_OK) {
+      mem_drop_bound_cell_cleanup_free(query, index);
+      return rc;
+    }
   }
   return C_ORM_OK;
 }
@@ -1567,6 +1588,7 @@ static c_orm_error_t mem_bind_blob(c_orm_query_t *query, int index,
     cell->blob = NULL;
     rc = c_orm_system_malloc(size, &cell->blob);
     if (rc != C_ORM_OK) {
+      mem_drop_bound_cell_cleanup_free(query, index);
       return rc;
     }
     memcpy(cell->blob, val, size);
@@ -1602,6 +1624,7 @@ static c_orm_error_t mem_bind_null(c_orm_query_t *query, int index) {
 static c_orm_error_t find_or_create_table(c_orm_memory_query_t *q,
                                           mem_table_t **out_table) {
   mem_table_t *t = q->db->tables;
+  int is_new = 0;
   size_t i;
   c_orm_error_t rc;
 
@@ -1619,20 +1642,30 @@ static c_orm_error_t find_or_create_table(c_orm_memory_query_t *q,
       c_orm_system_free(t);
       return rc;
     }
-    t->next = q->db->tables;
-    q->db->tables = t;
+    is_new = 1;
   }
   if (t->num_col_names == 0 && q->num_stmt_cols > 0) {
     for (i = 0; i < q->num_stmt_cols; ++i) {
       rc = C_ORM_STRCPY(t->col_names[i], 64, q->stmt_cols[i]);
       if (rc != C_ORM_OK) {
-        return rc;
+        goto cleanup_err;
       }
     }
     t->num_col_names = q->num_stmt_cols;
   }
+  if (is_new) {
+    t->next = q->db->tables;
+    q->db->tables = t;
+  }
   *out_table = t;
   return C_ORM_OK;
+
+cleanup_err:
+  if (is_new) {
+    c_orm_system_free(t->name);
+    c_orm_system_free(t);
+  }
+  return rc;
 }
 
 /**
@@ -1649,8 +1682,9 @@ static c_orm_error_t materialize_select_rows(c_orm_memory_query_t *q,
   mem_row_t **arr = NULL;
   mem_row_t *r;
 
+  c_orm_system_free(q->result_rows);
+  q->result_rows = NULL;
   if (!t) {
-    q->result_rows = NULL;
     q->result_count = 0;
     q->result_idx = 0;
     q->use_result_array = 1;
@@ -1930,18 +1964,26 @@ static c_orm_error_t mem_step_core(c_orm_memory_query_t *q, int *out_has_row) {
       mem_row_t *cur = *prev;
       if (mem_calc_eval_where_row(q, t, cur)) {
         size_t ci;
+        c_orm_error_t row_rc = C_ORM_OK;
+        c_orm_error_t frc;
         *prev = cur->next;
         for (ci = 0; ci < cur->num_cols; ++ci) {
-          rc = mem_cell_free((mem_cell_t *)cur->columns[ci]);
-          if (rc != C_ORM_OK)
-            return rc;
+          frc = mem_cell_free((mem_cell_t *)cur->columns[ci]);
+          if (frc != C_ORM_OK && row_rc == C_ORM_OK) {
+            row_rc = frc;
+          }
         }
-        rc = c_orm_system_free(cur->columns);
-        if (rc != C_ORM_OK)
-          return rc;
-        rc = c_orm_system_free(cur);
-        if (rc != C_ORM_OK)
-          return rc;
+        frc = c_orm_system_free(cur->columns);
+        if (frc != C_ORM_OK && row_rc == C_ORM_OK) {
+          row_rc = frc;
+        }
+        frc = c_orm_system_free(cur);
+        if (frc != C_ORM_OK && row_rc == C_ORM_OK) {
+          row_rc = frc;
+        }
+        if (row_rc != C_ORM_OK) {
+          return row_rc;
+        }
       } else {
         prev = &cur->next;
       }
@@ -2003,6 +2045,9 @@ static c_orm_error_t mem_step(c_orm_query_t *query, int *out_has_row) {
   start_t.QuadPart = 0;
   end_t.QuadPart = 0;
   freq.QuadPart = 0;
+#elif defined(__DOS__) || defined(MSDOS) || defined(_DOS)
+  clock_t start_t = 0;
+  clock_t end_t = 0;
 #else
   struct timeval start_t;
   struct timeval end_t;
@@ -2016,6 +2061,8 @@ static c_orm_error_t mem_step(c_orm_query_t *query, int *out_has_row) {
 #if defined(_WIN32) || defined(_WIN64)
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&start_t);
+#elif defined(__DOS__) || defined(MSDOS) || defined(_DOS)
+    start_t = clock();
 #else
     gettimeofday(&start_t, NULL);
 #endif
@@ -2031,6 +2078,9 @@ static c_orm_error_t mem_step(c_orm_query_t *query, int *out_has_row) {
     QueryPerformanceCounter(&end_t);
     elapsed = (double)(end_t.QuadPart - start_t.QuadPart) * 1000.0 /
               (double)freq.QuadPart;
+#elif defined(__DOS__) || defined(MSDOS) || defined(_DOS)
+    end_t = clock();
+    elapsed = (double)(end_t - start_t) * 1000.0 / (double)CLOCKS_PER_SEC;
 #else
     gettimeofday(&end_t, NULL);
     elapsed = (double)(end_t.tv_sec - start_t.tv_sec) * 1000.0 +
@@ -2232,8 +2282,24 @@ static c_orm_error_t mem_finalize(c_orm_query_t *query) {
  */
 static c_orm_error_t mem_reset(c_orm_query_t *query) {
   c_orm_memory_query_t *q = (c_orm_memory_query_t *)query;
+  c_orm_error_t rc = C_ORM_OK;
+  c_orm_error_t frc;
+  size_t i;
   if (q) {
-    c_orm_system_free(q->result_rows);
+    for (i = 0; i < MEM_MAX_PARAMS; ++i) {
+      if (q->bound_params[i]) {
+        frc = mem_cell_free((mem_cell_t *)q->bound_params[i]);
+        q->bound_params[i] = NULL;
+        if (frc != C_ORM_OK && rc == C_ORM_OK) {
+          rc = frc;
+        }
+      }
+    }
+    q->num_bound = 0;
+    frc = c_orm_system_free(q->result_rows);
+    if (frc != C_ORM_OK && rc == C_ORM_OK) {
+      rc = frc;
+    }
     q->result_rows = NULL;
     q->result_count = 0;
     q->result_idx = 0;
@@ -2241,7 +2307,7 @@ static c_orm_error_t mem_reset(c_orm_query_t *query) {
     q->current_row = NULL;
     q->step_started = 0;
   }
-  return C_ORM_OK;
+  return rc;
 }
 
 /**
@@ -2253,6 +2319,9 @@ static c_orm_error_t mem_reset(c_orm_query_t *query) {
 static c_orm_error_t mem_get_last_error(c_orm_db_t *db,
                                         const char **out_message) {
   c_orm_memory_db_t *ctx;
+  if (!db || !db->driver_data || !out_message) {
+    return C_ORM_ERROR_UNKNOWN;
+  }
   ctx = (c_orm_memory_db_t *)db->driver_data;
   *out_message = ctx->last_error;
   return C_ORM_ERROR_UNKNOWN;
@@ -2390,7 +2459,12 @@ static c_orm_error_t mem_bind_decimal(c_orm_query_t *query, int index,
   }
   cell->type = MEM_VAL_DECIMAL;
   cell->dec = *val;
-  return C_ORM_STRDUP(sbuf, &cell->s);
+  rc = C_ORM_STRDUP(sbuf, &cell->s);
+  if (rc != C_ORM_OK) {
+    mem_drop_bound_cell_cleanup_free(query, index);
+    return rc;
+  }
+  return C_ORM_OK;
 }
 
 /**

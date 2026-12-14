@@ -136,28 +136,20 @@ C_ORM_EXPORT int c_orm_mock_fclose_fail = 0;
 #endif
 
 /**
- * @brief Closes a non-NULL `FILE *` stream and returns its status code.
- * @param fp Non-NULL file handle.
- * @return 0 on success, non-zero on failure.
- */
-static int compat_calc_fclose_status(FILE *fp) {
-  int rc = fclose(fp);
-#ifdef C_ORM_TEST_ALLOCATOR
-  if (c_orm_mock_fclose_fail) {
-    return -1;
-  }
-#endif
-  return rc;
-}
-
-/**
  * @brief Closes a `FILE *` stream opened on the c-orm library CRT.
  * @param fp File handle to close (safe if NULL).
  * @return C_ORM_OK on success, or C_ORM_ERROR_UNKNOWN if fclose fails.
  */
 C_ORM_EXPORT c_orm_error_t c_orm_fclose(FILE *fp) {
   if (fp) {
-    if (compat_calc_fclose_status(fp) != 0) {
+    int rc = fclose(fp);
+    int failed = (rc != 0);
+#ifdef C_ORM_TEST_ALLOCATOR
+    if (c_orm_mock_fclose_fail) {
+      failed = 1;
+    }
+#endif
+    if (failed) {
       return C_ORM_ERROR_UNKNOWN;
     }
   }

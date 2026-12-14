@@ -50,6 +50,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_arena_new(c_orm_arena_t **out_arena) {
     rc = C_ORM_ERROR_UNKNOWN;
     return rc;
   }
+  *out_arena = NULL;
 
   arena = NULL;
   rc = c_orm_system_malloc(sizeof(c_orm_arena_t), (void **)&arena);
@@ -83,6 +84,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_arena_alloc(c_orm_arena_t *arena, size_t size,
   if (!arena || !out_ptr || size == 0) {
     LOG_DEBUG("c_orm_arena_alloc: invalid arguments");
     return C_ORM_ERROR_UNKNOWN;
+  }
+  *out_ptr = NULL;
+  if (size > (((size_t)-1) >> 1)) {
+    LOG_DEBUG("c_orm_arena_alloc: size overflow");
+    return C_ORM_ERROR_MEMORY;
   }
 
   /* Simple alignment */

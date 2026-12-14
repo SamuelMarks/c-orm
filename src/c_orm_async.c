@@ -8,7 +8,63 @@
 #include "c_orm_db.h"
 #include "c_orm_log.h"
 #include <stdlib.h>
+#if !defined(C_ORM_NO_THREADS) && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <pthread.h>
+#endif
+#if defined(_WIN32) && !defined(C_ORM_NO_THREADS) && defined(_MSC_VER)
+#include <intrin.h>
+#endif
 /* clang-format on */
+
+#if !defined(C_ORM_NO_THREADS) && !defined(__EMSCRIPTEN__)
+#if defined(_WIN32)
+/** @brief Spinlock synchronizing async job handoff and lazy lock init. */
+static volatile long g_async_spinlock = 0;
+#else
+/** @brief Mutex synchronizing async job handoff and lazy lock init. */
+static pthread_mutex_t g_async_mutex = PTHREAD_MUTEX_INITIALIZER;
+#endif
+#endif
+
+#if !defined(C_ORM_NO_THREADS) && !defined(__EMSCRIPTEN__)
+#if defined(_MSC_VER)
+#define ASYNC_LOCK()                                                           \
+  do {                                                                         \
+    while (_InterlockedCompareExchange(&g_async_spinlock, 1L, 0L) != 0L) {     \
+    }                                                                          \
+  } while (0)
+#define ASYNC_UNLOCK()                                                         \
+  do {                                                                         \
+    g_async_spinlock = 0;                                                      \
+  } while (0)
+#elif defined(_WIN32)
+#define ASYNC_LOCK()                                                           \
+  do {                                                                         \
+    while (__sync_val_compare_and_swap(&g_async_spinlock, 0L, 1L) != 0L) {     \
+    }                                                                          \
+  } while (0)
+#define ASYNC_UNLOCK()                                                         \
+  do {                                                                         \
+    g_async_spinlock = 0;                                                      \
+  } while (0)
+#else
+#define ASYNC_LOCK()                                                           \
+  do {                                                                         \
+    pthread_mutex_lock(&g_async_mutex);                                        \
+  } while (0)
+#define ASYNC_UNLOCK()                                                         \
+  do {                                                                         \
+    pthread_mutex_unlock(&g_async_mutex);                                      \
+  } while (0)
+#endif
+#else
+#define ASYNC_LOCK()                                                           \
+  do {                                                                         \
+  } while (0)
+#define ASYNC_UNLOCK()                                                         \
+  do {                                                                         \
+  } while (0)
+#endif
 
 /** @brief Operation kind discriminator for `c_orm_async_job_t`. */
 typedef enum {
@@ -42,6 +98,10 @@ typedef struct c_orm_async_job {
   c_orm_async_cb_t cb;
   /** @brief Opaque user context pointer passed to `cb`. */
   void *ctx;
+  /** @brief Reference count tracking caller and worker ownership. */
+  int refs;
+  /** @brief Non-zero once `c_orm_async_run_heap_job` has started execution. */
+  int started;
 } c_orm_async_job_t;
 
 /**
@@ -94,19 +154,49 @@ static c_orm_error_t c_orm_async_run_job(void *task_ctx) {
 }
 
 /**
+ * @brief Releases an ownership reference on a heap-allocated async job and
+ * frees it when the reference count reaches zero.
+ * @param job Heap-allocated async job descriptor.
+ * @param drop_unstarted Non-zero when `exec->submit` failed and unstarted jobs
+ * should be released immediately.
+ * @return C_ORM_OK on success, or allocator free error code.
+ */
+static c_orm_error_t async_job_release_cleanup_free(c_orm_async_job_t *job,
+                                                    int drop_unstarted) {
+  int should_free = 0;
+  ASYNC_LOCK();
+  if (drop_unstarted && !job->started) {
+    job->refs = 0;
+    should_free = 1;
+  } else {
+    job->refs--;
+    if (job->refs == 0) {
+      should_free = 1;
+    }
+  }
+  ASYNC_UNLOCK();
+  if (should_free) {
+    return c_orm_system_free(job);
+  }
+  return C_ORM_OK;
+}
+
+/**
  * @brief Executes a heap-allocated `c_orm_async_job_t` on an external executor
- * and frees the descriptor upon completion.
+ * and releases the worker reference upon completion.
  * @param task_ctx Heap-allocated `c_orm_async_job_t` pointer.
  * @return C_ORM_OK on success, or operation/callback/free error code.
  */
 static c_orm_error_t c_orm_async_run_heap_job(void *task_ctx) {
+  c_orm_async_job_t *job = (c_orm_async_job_t *)task_ctx;
   c_orm_error_t rc;
+  c_orm_error_t frc;
+  ASYNC_LOCK();
+  job->started = 1;
+  ASYNC_UNLOCK();
   rc = c_orm_async_run_job(task_ctx);
-  if (rc != C_ORM_OK) {
-    c_orm_system_free(task_ctx);
-    return rc;
-  }
-  return c_orm_system_free(task_ctx);
+  frc = async_job_release_cleanup_free(job, 0);
+  return rc != C_ORM_OK ? rc : frc;
 }
 
 /**
@@ -121,6 +211,7 @@ static c_orm_error_t c_orm_async_dispatch(c_orm_db_t *db,
     c_orm_async_executor_t *exec = (c_orm_async_executor_t *)db->modality_ctx;
     c_orm_async_job_t *heap_job = NULL;
     c_orm_error_t rc;
+    c_orm_error_t frc;
     if (!exec->submit) {
       return C_ORM_ERROR_VALIDATION;
     }
@@ -129,19 +220,29 @@ static c_orm_error_t c_orm_async_dispatch(c_orm_db_t *db,
       return rc;
     }
     *heap_job = *job;
-    return exec->submit(c_orm_async_run_heap_job, heap_job, exec->user_data);
+    heap_job->refs = 2;
+    heap_job->started = 0;
+    rc = exec->submit(c_orm_async_run_heap_job, heap_job, exec->user_data);
+    if (rc != C_ORM_OK) {
+      async_job_release_cleanup_free(heap_job, 1);
+      return rc;
+    }
+    frc = async_job_release_cleanup_free(heap_job, 0);
+    return frc;
   }
 
   if (db->modality == C_ORM_MODALITY_THREAD_POOL) {
-    c_orm_error_t rc;
+    c_orm_error_t rc = C_ORM_OK;
     c_orm_error_t job_rc;
     c_orm_error_t unlock_rc;
 
+    ASYNC_LOCK();
     if (!db->modality_lock) {
       rc = c_orm_mutex_create(&db->modality_lock);
-      if (rc != C_ORM_OK) {
-        return rc;
-      }
+    }
+    ASYNC_UNLOCK();
+    if (rc != C_ORM_OK) {
+      return rc;
     }
     rc = c_orm_mutex_lock(db->modality_lock);
     if (rc != C_ORM_OK) {

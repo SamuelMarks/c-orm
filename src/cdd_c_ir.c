@@ -133,14 +133,12 @@ c_orm_error_t cdd_c_ir_free(cdd_c_ir_t *ir) {
   for (i = 0; i < ir->n_tables; ++i) {
     sql_table_free(&ir->tables[i]);
   }
-  if (ir->tables)
-    c_orm_system_free(ir->tables);
+  c_orm_system_free(ir->tables);
 
   for (i = 0; i < ir->n_projections; ++i) {
     cdd_c_query_projection_free(&ir->projections[i]);
   }
-  if (ir->projections)
-    c_orm_system_free(ir->projections);
+  c_orm_system_free(ir->projections);
 
   ir->tables = NULL;
   ir->n_tables = 0;
@@ -161,11 +159,20 @@ c_orm_error_t parse_sql_into_ir(const char *sql_data, cdd_c_ir_t *out_ir) {
   c_orm_error_t rc;
   size_t i;
   size_t start_idx = 0;
+  size_t orig_n_tables;
+  size_t orig_n_projs;
+  int orig_tables_empty;
+  int orig_projs_empty;
   int in_table = 0;
   int in_select = 0;
 
   if (!sql_data || !out_ir)
     return C_ORM_ERROR_UNKNOWN;
+
+  orig_n_tables = out_ir->n_tables;
+  orig_n_projs = out_ir->n_projections;
+  orig_tables_empty = (out_ir->tables == NULL) ? 1 : 0;
+  orig_projs_empty = (out_ir->projections == NULL) ? 1 : 0;
 
   span = az_span_create_from_str(sql_data);
   rc = sql_lex(span, &list);
@@ -196,34 +203,28 @@ c_orm_error_t parse_sql_into_ir(const char *sql_data, cdd_c_ir_t *out_ir) {
         table = NULL;
         rc = sql_parse_table(&sublist, &table, &err);
         if (rc != C_ORM_OK) {
-          sql_token_list_free(list);
-          return rc;
+          goto cleanup_err;
         }
         rc = cdd_c_ir_add_table(out_ir, table);
         if (rc != C_ORM_OK) {
-          sql_table_free(table);
-          c_orm_system_free(table);
-          sql_token_list_free(list);
-          return rc;
+          goto cleanup_err;
         }
         c_orm_system_free(table);
+        table = NULL;
         in_table = 0;
       } else {
         proj = NULL;
         rc = sql_parse_select(&sublist, &proj, &err);
         if (rc != C_ORM_OK) {
-          sql_token_list_free(list);
-          return rc;
+          goto cleanup_err;
         }
         rc = cdd_c_ir_add_projection(out_ir, proj);
         if (rc != C_ORM_OK) {
-          cdd_c_query_projection_free(proj);
-          c_orm_system_free(proj);
-          sql_token_list_free(list);
-          return rc;
+          goto cleanup_err;
         }
         cdd_c_query_projection_free(proj);
         c_orm_system_free(proj);
+        proj = NULL;
         in_select = 0;
       }
     }
@@ -232,25 +233,48 @@ c_orm_error_t parse_sql_into_ir(const char *sql_data, cdd_c_ir_t *out_ir) {
   /* Process RETURNING if present, could be attached to INSERT/UPDATE/DELETE */
   /* For now, parse them as separate projections if standalone RETURNING keyword
    * appears */
-  {
-    proj = NULL;
-    {
-      c_orm_error_t tmp = sql_parse_returning(list, &proj, &err);
-      if (tmp != C_ORM_OK) {
-        sql_token_list_free(list);
-        return tmp;
-      }
-    }
-    rc = cdd_c_ir_add_projection(out_ir, proj);
-    if (rc != C_ORM_OK) {
-      cdd_c_query_projection_free(proj);
-      c_orm_system_free(proj);
-      sql_token_list_free(list);
-      return rc;
-    }
+  proj = NULL;
+  rc = sql_parse_returning(list, &proj, &err);
+  if (rc != C_ORM_OK) {
+    goto cleanup_err;
+  }
+  rc = cdd_c_ir_add_projection(out_ir, proj);
+  if (rc != C_ORM_OK) {
+    goto cleanup_err;
+  }
+  cdd_c_query_projection_free(proj);
+  c_orm_system_free(proj);
+  proj = NULL;
+
+  return sql_token_list_free(list);
+
+cleanup_err:
+  if (table) {
+    sql_table_free(table);
+    c_orm_system_free(table);
+  }
+  if (proj) {
     cdd_c_query_projection_free(proj);
     c_orm_system_free(proj);
   }
-
-  return sql_token_list_free(list);
+  while (out_ir->n_tables > orig_n_tables) {
+    out_ir->n_tables--;
+    sql_table_free(&out_ir->tables[out_ir->n_tables]);
+  }
+  if (orig_tables_empty && out_ir->tables) {
+    c_orm_system_free(out_ir->tables);
+    out_ir->tables = NULL;
+    out_ir->capacity_tables = 0;
+  }
+  while (out_ir->n_projections > orig_n_projs) {
+    out_ir->n_projections--;
+    cdd_c_query_projection_free(&out_ir->projections[out_ir->n_projections]);
+  }
+  if (orig_projs_empty && out_ir->projections) {
+    c_orm_system_free(out_ir->projections);
+    out_ir->projections = NULL;
+    out_ir->capacity_projections = 0;
+  }
+  sql_token_list_free(list);
+  return rc;
 }

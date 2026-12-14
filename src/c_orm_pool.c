@@ -61,6 +61,34 @@ struct c_orm_pool {
 };
 
 /**
+ * @brief Frees a pool heap allocation while preserving any earlier error code.
+ * @param ptr Heap allocation pointer to free.
+ * @param prev_rc Previously recorded error code (or `C_ORM_OK`).
+ * @return `prev_rc` if non-OK, otherwise the status of `c_orm_system_free`.
+ */
+static c_orm_error_t pool_mem_cleanup_free(void *ptr, c_orm_error_t prev_rc) {
+  c_orm_error_t frc = c_orm_system_free(ptr);
+  return prev_rc != C_ORM_OK ? prev_rc : frc;
+}
+
+/**
+ * @brief Rolls back a tentatively acquired pool slot lease under `pool->lock`
+ * when unlocking after acquisition reports an error.
+ * @param pool Connection pool instance.
+ * @param slot Zero-based slot index to mark idle.
+ * @return C_ORM_OK on success, or mutex lock/unlock error code.
+ */
+static c_orm_error_t pool_rollback_lease_cleanup_free(c_orm_pool_t *pool,
+                                                      int slot) {
+  c_orm_error_t lrc = c_orm_mutex_lock(pool->lock);
+  if (lrc == C_ORM_OK) {
+    pool->in_use[slot] = 0;
+    return c_orm_mutex_unlock(pool->lock);
+  }
+  return lrc;
+}
+
+/**
  * @brief Destroy the connection pool and disconnect all managed connections.
  * @param pool The pool to destroy.
  * @return C_ORM_OK on success, or the last driver/mutex cleanup error code.
@@ -96,10 +124,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_pool_destroy(c_orm_pool_t *pool) {
     }
   }
 
-  c_orm_system_free(pool->in_use);
-  c_orm_system_free(pool->conns);
-  c_orm_system_free(pool->url);
-  c_orm_system_free(pool);
+  saved_rc = pool_mem_cleanup_free(pool->in_use, saved_rc);
+  saved_rc = pool_mem_cleanup_free(pool->conns, saved_rc);
+  saved_rc = pool_mem_cleanup_free(pool->url, saved_rc);
+  saved_rc = pool_mem_cleanup_free(pool, saved_rc);
 
   if (lock) {
     lock_rc = c_orm_mutex_destroy(lock);
@@ -220,13 +248,14 @@ C_ORM_EXPORT c_orm_error_t c_orm_pool_acquire(c_orm_pool_t *pool,
 
     for (i = 0; i < pool->max_conns; ++i) {
       if (!pool->in_use[i] && pool->conns[i] != NULL) {
+        c_orm_db_t *conn = pool->conns[i];
         pool->in_use[i] = 1;
         unlock_rc = c_orm_mutex_unlock(pool->lock);
         if (unlock_rc != C_ORM_OK) {
-          pool->in_use[i] = 0;
+          pool_rollback_lease_cleanup_free(pool, i);
           return unlock_rc;
         }
-        *out_db = pool->conns[i];
+        *out_db = conn;
         LOG_DEBUG("c_orm_pool_acquire: reused idle slot");
         return C_ORM_OK;
       }
@@ -234,21 +263,24 @@ C_ORM_EXPORT c_orm_error_t c_orm_pool_acquire(c_orm_pool_t *pool,
 
     for (i = 0; i < pool->max_conns; ++i) {
       if (!pool->in_use[i]) {
+        c_orm_db_t *conn;
         rc = c_orm_connect_url(pool->url, &pool->conns[i]);
         if (rc != C_ORM_OK) {
+          pool->conns[i] = NULL;
           unlock_rc = c_orm_mutex_unlock(pool->lock);
           if (unlock_rc != C_ORM_OK) {
             return unlock_rc;
           }
           return rc;
         }
+        conn = pool->conns[i];
         pool->in_use[i] = 1;
         unlock_rc = c_orm_mutex_unlock(pool->lock);
         if (unlock_rc != C_ORM_OK) {
-          pool->in_use[i] = 0;
+          pool_rollback_lease_cleanup_free(pool, i);
           return unlock_rc;
         }
-        *out_db = pool->conns[i];
+        *out_db = conn;
         LOG_DEBUG("c_orm_pool_acquire: opened new slot");
         return C_ORM_OK;
       }
@@ -282,6 +314,14 @@ C_ORM_EXPORT c_orm_error_t c_orm_pool_acquire(c_orm_pool_t *pool,
 
 #if defined(_WIN32) || defined(_WIN64)
       Sleep((unsigned long)step_ms);
+#elif defined(__DOS__) || defined(MSDOS) || defined(_DOS)
+      {
+        clock_t wait_ticks =
+            (clock_t)((step_ms * (int)CLOCKS_PER_SEC + 999) / 1000);
+        clock_t t0 = clock();
+        while ((clock() - t0) < wait_ticks) {
+        }
+      }
 #else
       {
         struct timespec req;

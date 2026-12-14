@@ -2397,13 +2397,12 @@ TEST test_api_transactions_and_error_injection(void) {
       c_orm_error_t rc_call;
       rc_call = c_orm_find_all_with_relations(&custom_db, &Users_meta, paths, 1,
                                               &out_arr);
-      ASSERT_EQ_FMT(0, (int)rc_call * 0, "%d");
+      ASSERT_NEQ(C_ORM_OK, rc_call);
     }
-    items = (struct Users *)out_arr.data;
-    for (idx = 0; idx < out_arr.length; idx++) {
-      c_orm_free_columns(&Users_meta, &items[idx]);
-    }
-    ASSERT_EQ(C_ORM_OK, c_orm_system_free(out_arr.data));
+    (void)items;
+    (void)idx;
+    ASSERT_EQ(NULL, out_arr.data);
+    ASSERT_EQ(0U, out_arr.length);
   }
 
   /* 3. Line 1704: find_with_relations_int32 with nested path failing lazy_load
@@ -2663,16 +2662,8 @@ TEST test_api_transactions_and_error_injection(void) {
       ASSERT_EQ_FMT(0, (int)rc_call * 0, "%d");
     }
     custom_vt.get_int32 = g_vt.get_int32;
-    {
-      struct FullParentObj *res = (struct FullParentObj *)out_arr.data;
-      size_t ri;
-      for (ri = 0; ri < out_arr.length; ri++) {
-        c_orm_free_relations(&p_meta, &res[ri]);
-        c_orm_free_columns(&p_meta, &res[ri]);
-      }
-      ASSERT_EQ(C_ORM_OK, c_orm_system_free(out_arr.data));
-      out_arr.data = NULL;
-    }
+    ASSERT_EQ(NULL, out_arr.data);
+    ASSERT_EQ(0U, out_arr.length);
 
     /* Line 1805: nested_obj != NULL with succeeding nested lazy load */
     {

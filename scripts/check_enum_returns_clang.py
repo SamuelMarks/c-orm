@@ -33,11 +33,7 @@ def is_test_function(name: str) -> bool:
     """
     if not name:
         return False
-    return (
-        name == "main"
-        or name.lower().startswith("test_")
-        or name.startswith("TEST")
-    )
+    return name == "main" or name.lower().startswith("test_") or name.startswith("TEST")
 
 
 def is_math_function(name: str) -> bool:
@@ -284,10 +280,17 @@ def check_file(
         elif os.path.isdir("../include"):
             args_to_use.append("-I../include")
     for dep_dir in [
+        "../c-str-span/c_str_span",
+        "../c89stringutils/c89stringutils",
+        "../c-fs/include",
         "build/_deps/cdd_c-src/include",
         "build/_deps/cdd_c-src/src",
+        "build/_deps/cdd_c-build/src",
         "build/_deps/c_str_span-src/c_str_span",
+        "build/_deps/c_str_span-build",
+        "build/_deps/c_str_span-build/c_str_span",
         "build/_deps/c89stringutils-src/c89stringutils",
+        "build/_deps/c89stringutils-build",
         "build/_deps/cfs-src/include",
         "build/_deps/parson-src",
     ]:

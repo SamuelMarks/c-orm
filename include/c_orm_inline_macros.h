@@ -116,7 +116,7 @@ extern "C" {
    local_key_val,                                                              \
    struct_offset_val,                                                          \
    struct_offset_val,                                                          \
-   0,                                                                          \
+   ((size_t) - 1),                                                             \
    target_array_len_offset_val,                                                \
    NULL,                                                                       \
    target_meta_val,                                                            \

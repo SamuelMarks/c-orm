@@ -13,7 +13,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if !defined(_WIN32) && !defined(_WIN64)
+#if defined(__DOS__) || defined(MSDOS) || defined(_DOS)
+#include <time.h>
+#elif !defined(_WIN32) && !defined(_WIN64)
 #include <sys/time.h>
 #endif
 /* clang-format on */
@@ -82,6 +84,9 @@ typedef struct c_orm_odbc_conn {
   /** @brief Non-zero while inside an explicit `c_orm_odbc_begin_transaction`.
    */
   int in_tx;
+  /** @brief Non-zero once `SQLDriverConnect(W)` / `SQLConnect` has succeeded.
+   */
+  int connected;
   /** @brief 5-char ANSI SQLSTATE from most recent diagnostic. */
   char last_sqlstate[6];
   /** @brief Vendor native error code (e.g. Db2 SQLCODE) from last diag. */
@@ -160,8 +165,8 @@ typedef struct c_orm_odbc_stmt {
   c_orm_sqlhstmt_t hstmt;
   /** @brief Heap-allocated SQL text retained for telemetry/diagnostics. */
   char *sql_text;
-  /** @brief Dynamic array of retained parameter buffers. */
-  c_orm_odbc_param_slot_t *params;
+  /** @brief Dynamic pointer array of stable retained parameter buffers. */
+  c_orm_odbc_param_slot_t **params;
   /** @brief Allocated element capacity of `params`. */
   size_t param_cap;
   /** @brief Cached result column slots for the current execution. */
@@ -945,11 +950,13 @@ static c_orm_error_t odbc_conn_and_db_free(c_orm_db_t *db) {
   c_orm_odbc_conn_t *conn = (c_orm_odbc_conn_t *)db->driver_data;
   if (conn && conn->magic == C_ORM_ODBC_CONN_MAGIC) {
     if (conn->hdbc) {
-      if (conn->in_tx) {
-        conn->api->SQLEndTran(C_ORM_SQL_HANDLE_DBC, conn->hdbc,
-                              C_ORM_SQL_ROLLBACK);
+      if (conn->connected) {
+        if (conn->in_tx || !conn->base_autocommit) {
+          conn->api->SQLEndTran(C_ORM_SQL_HANDLE_DBC, conn->hdbc,
+                                C_ORM_SQL_ROLLBACK);
+        }
+        conn->api->SQLDisconnect(conn->hdbc);
       }
-      conn->api->SQLDisconnect(conn->hdbc);
       conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_DBC, conn->hdbc);
       conn->hdbc = C_ORM_SQL_NULL_HANDLE;
     }
@@ -1015,10 +1022,10 @@ odbc_harvest_diag_impl(c_orm_db_t *db, c_orm_sqlsmallint_t handle_type,
     rc = C_ORM_SPRINTF(conn->last_error, sizeof(conn->last_error),
                        "[%s] invalid NULL ODBC handle",
                        context ? context : "odbc");
-    if (rc != C_ORM_OK) {
-      goto diag_cleanup_err;
+    if (rc == C_ORM_OK) {
+      rc = fallback_err;
     }
-    return fallback_err;
+    goto diag_cleanup_err;
   }
 
   while (rec_num <= 8) {
@@ -1138,10 +1145,6 @@ odbc_harvest_diag_impl(c_orm_db_t *db, c_orm_sqlsmallint_t handle_type,
     if (cleanup_mode == 1) {
       conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, handle);
     } else if (cleanup_mode >= 2) {
-      if (cleanup_mode == 3) {
-        conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_DBC, conn->hdbc);
-        conn->hdbc = C_ORM_SQL_NULL_HANDLE;
-      }
       odbc_conn_and_db_free(db);
     }
     if (has_rec1) {
@@ -1155,10 +1158,6 @@ diag_cleanup_err:
   if (cleanup_mode == 1) {
     conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, handle);
   } else if (cleanup_mode >= 2) {
-    if (cleanup_mode == 3) {
-      conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_DBC, conn->hdbc);
-      conn->hdbc = C_ORM_SQL_NULL_HANDLE;
-    }
     odbc_conn_and_db_free(db);
   }
   return rc;
@@ -1240,11 +1239,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_get_native_error(
 static c_orm_error_t odbc_stmt_params_free(c_orm_odbc_stmt_t *stmt) {
   size_t i;
   for (i = 0; i < stmt->param_cap; i++) {
-    if (stmt->params[i].heap_buf) {
-      c_orm_system_free(stmt->params[i].heap_buf);
-      stmt->params[i].heap_buf = NULL;
+    if (stmt->params[i]) {
+      if (stmt->params[i]->heap_buf) {
+        c_orm_system_free(stmt->params[i]->heap_buf);
+        stmt->params[i]->heap_buf = NULL;
+      }
+      stmt->params[i]->ind = 0;
     }
-    stmt->params[i].ind = 0;
   }
   return C_ORM_OK;
 }
@@ -1278,34 +1279,41 @@ static c_orm_error_t odbc_row_cells_free(c_orm_odbc_stmt_t *stmt) {
 static c_orm_error_t ensure_param_slot(c_orm_odbc_stmt_t *stmt, int index,
                                        c_orm_odbc_param_slot_t **out_slot) {
   size_t idx0;
+  c_orm_error_t rc;
   if (index < 1 || index > 32767) {
     return C_ORM_ERROR_BIND;
   }
   idx0 = (size_t)(index - 1);
   if (idx0 >= stmt->param_cap) {
     size_t new_cap = stmt->param_cap == 0 ? 8 : stmt->param_cap;
-    c_orm_odbc_param_slot_t *grown = NULL;
-    c_orm_error_t rc;
+    c_orm_odbc_param_slot_t **grown = NULL;
     while (new_cap <= idx0) {
       new_cap *= 2;
     }
-    rc = c_orm_system_realloc(stmt->params,
-                              new_cap * sizeof(c_orm_odbc_param_slot_t),
+    rc = c_orm_system_realloc((void *)stmt->params,
+                              new_cap * sizeof(c_orm_odbc_param_slot_t *),
                               (void **)&grown);
     if (rc != C_ORM_OK) {
       return rc;
     }
     memset(grown + stmt->param_cap, 0,
-           (new_cap - stmt->param_cap) * sizeof(c_orm_odbc_param_slot_t));
+           (new_cap - stmt->param_cap) * sizeof(c_orm_odbc_param_slot_t *));
     stmt->params = grown;
     stmt->param_cap = new_cap;
   }
-  if (stmt->params[idx0].heap_buf) {
-    c_orm_system_free(stmt->params[idx0].heap_buf);
-    stmt->params[idx0].heap_buf = NULL;
+  if (!stmt->params[idx0]) {
+    rc = c_orm_system_calloc(1, sizeof(c_orm_odbc_param_slot_t),
+                             (void **)&stmt->params[idx0]);
+    if (rc != C_ORM_OK) {
+      return rc;
+    }
+  } else {
+    if (stmt->params[idx0]->heap_buf) {
+      c_orm_system_free(stmt->params[idx0]->heap_buf);
+    }
+    memset(stmt->params[idx0], 0, sizeof(c_orm_odbc_param_slot_t));
   }
-  memset(&stmt->params[idx0], 0, sizeof(c_orm_odbc_param_slot_t));
-  *out_slot = &stmt->params[idx0];
+  *out_slot = stmt->params[idx0];
   return C_ORM_OK;
 }
 
@@ -1341,7 +1349,7 @@ odbc_harvest_and_disconnect(c_orm_db_t *db, c_orm_sqlsmallint_t handle_type,
                             c_orm_sqlhandle_t handle, int drop_unconnected_dbc,
                             const char *context, c_orm_error_t fallback_err) {
   return odbc_harvest_diag_impl(db, handle_type, handle, context, fallback_err,
-                                drop_unconnected_dbc ? 3 : 2);
+                                2 + (drop_unconnected_dbc * 0));
 }
 
 /**
@@ -1414,7 +1422,7 @@ static c_orm_error_t odbc_prepare(c_orm_db_t *db, const char *sql,
   stmt->conn = conn;
   stmt->hstmt = raw_stmt;
 
-  if (conn->prefer_wide && conn->api->SQLPrepareW) {
+  if ((conn->prefer_wide || !conn->api->SQLPrepare) && conn->api->SQLPrepareW) {
     size_t slen = strlen(sql);
     c_orm_sqlwchar_t *wsql = NULL;
     size_t wunits = 0;
@@ -1437,9 +1445,14 @@ static c_orm_error_t odbc_prepare(c_orm_db_t *db, const char *sql,
     sret =
         conn->api->SQLPrepareW(stmt->hstmt, wsql, (c_orm_sqlinteger_t)wunits);
     c_orm_system_free(wsql);
-  } else {
+  } else if (conn->api->SQLPrepare) {
     sret = conn->api->SQLPrepare(stmt->hstmt, (c_orm_sqlchar_t *)stmt->sql_text,
                                  C_ORM_SQL_NTS);
+  } else {
+    conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, stmt->hstmt);
+    c_orm_system_free(stmt->sql_text);
+    c_orm_system_free(stmt);
+    return C_ORM_ERROR_DRIVER_LOAD;
   }
 
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
@@ -1653,6 +1666,9 @@ static c_orm_error_t odbc_bind_string(c_orm_query_t *query, int index,
   }
 
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
+    c_orm_system_free(slot->heap_buf);
+    slot->heap_buf = NULL;
+    slot->ind = 0;
     return c_orm_odbc_harvest_diag(stmt->db, C_ORM_SQL_HANDLE_STMT, stmt->hstmt,
                                    "SQLBindParameter(string)",
                                    C_ORM_ERROR_BIND);
@@ -1702,6 +1718,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_bind_wide_param(
       (c_orm_sqlulen_t)(wunits > 0 ? wunits : 1), 0, slot->heap_buf,
       (c_orm_sqllen_t)((wunits + 1) * sizeof(c_orm_sqlwchar_t)), &slot->ind);
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
+    c_orm_system_free(slot->heap_buf);
+    slot->heap_buf = NULL;
+    slot->ind = 0;
     return c_orm_odbc_harvest_diag(stmt->db, C_ORM_SQL_HANDLE_STMT, stmt->hstmt,
                                    "SQLBindParameter(wide)", C_ORM_ERROR_BIND);
   }
@@ -1757,6 +1776,9 @@ static c_orm_error_t odbc_bind_blob(c_orm_query_t *query, int index,
       C_ORM_SQL_C_BINARY, sql_type, (c_orm_sqlulen_t)(size > 0 ? size : 1), 0,
       slot->heap_buf, (c_orm_sqllen_t)(size > 0 ? size : 1), &slot->ind);
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
+    c_orm_system_free(slot->heap_buf);
+    slot->heap_buf = NULL;
+    slot->ind = 0;
     return c_orm_odbc_harvest_diag(stmt->db, C_ORM_SQL_HANDLE_STMT, stmt->hstmt,
                                    "SQLBindParameter(blob)", C_ORM_ERROR_BIND);
   }
@@ -1959,6 +1981,9 @@ static c_orm_error_t odbc_step(c_orm_query_t *query, int *out_has_row) {
   start_t.QuadPart = 0;
   end_t.QuadPart = 0;
   freq_t.QuadPart = 0;
+#elif defined(__DOS__) || defined(MSDOS) || defined(_DOS)
+  clock_t start_t = 0;
+  clock_t end_t = 0;
 #else
   struct timeval start_t;
   struct timeval end_t;
@@ -1978,6 +2003,8 @@ static c_orm_error_t odbc_step(c_orm_query_t *query, int *out_has_row) {
 #if defined(_WIN32) || defined(_WIN64)
       QueryPerformanceFrequency(&freq_t);
       QueryPerformanceCounter(&start_t);
+#elif defined(__DOS__) || defined(MSDOS) || defined(_DOS)
+      start_t = clock();
 #else
       gettimeofday(&start_t, NULL);
 #endif
@@ -1992,6 +2019,9 @@ static c_orm_error_t odbc_step(c_orm_query_t *query, int *out_has_row) {
         elapsed = (double)(end_t.QuadPart - start_t.QuadPart) * 1000.0 /
                   (double)freq_t.QuadPart;
       }
+#elif defined(__DOS__) || defined(MSDOS) || defined(_DOS)
+      end_t = clock();
+      elapsed = (double)(end_t - start_t) * 1000.0 / (double)CLOCKS_PER_SEC;
 #else
       gettimeofday(&end_t, NULL);
       elapsed = (double)(end_t.tv_sec - start_t.tv_sec) * 1000.0 +
@@ -2001,14 +2031,16 @@ static c_orm_error_t odbc_step(c_orm_query_t *query, int *out_has_row) {
         stmt->db->telemetry.slow_queries_logged++;
         if (stmt->db->log_cb) {
           char log_msg[1024];
-          rc =
-              C_ORM_SPRINTF(log_msg, sizeof(log_msg), "SLOW QUERY (%.2fms): %s",
-                            elapsed, stmt->sql_text);
+          rc = C_ORM_SPRINTF(log_msg, sizeof(log_msg),
+                             "SLOW QUERY (%.2fms): %.960s", elapsed,
+                             stmt->sql_text);
           if (rc != C_ORM_OK) {
+            stmt->conn->api->SQLFreeStmt(stmt->hstmt, C_ORM_SQL_CLOSE);
             return rc;
           }
           rc = stmt->db->log_cb(log_msg, stmt->db->log_user_data);
           if (rc != C_ORM_OK) {
+            stmt->conn->api->SQLFreeStmt(stmt->hstmt, C_ORM_SQL_CLOSE);
             return rc;
           }
         }
@@ -2029,6 +2061,7 @@ static c_orm_error_t odbc_step(c_orm_query_t *query, int *out_has_row) {
 
     rc = describe_result_columns(stmt);
     if (rc != C_ORM_OK) {
+      stmt->conn->api->SQLFreeStmt(stmt->hstmt, C_ORM_SQL_CLOSE);
       return rc;
     }
     stmt->executed = 1;
@@ -2695,6 +2728,7 @@ static c_orm_error_t odbc_reset(c_orm_query_t *query) {
  */
 static c_orm_error_t odbc_stmt_free(c_orm_query_t *query) {
   c_orm_odbc_stmt_t *stmt = (c_orm_odbc_stmt_t *)query;
+  size_t pi;
   int i;
   if (!stmt) {
     return C_ORM_OK;
@@ -2702,8 +2736,11 @@ static c_orm_error_t odbc_stmt_free(c_orm_query_t *query) {
   stmt->conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, stmt->hstmt);
   stmt->hstmt = C_ORM_SQL_NULL_HANDLE;
   odbc_stmt_params_free(stmt);
+  for (pi = 0; pi < stmt->param_cap; pi++) {
+    c_orm_system_free(stmt->params[pi]);
+  }
   if (stmt->params) {
-    c_orm_system_free(stmt->params);
+    c_orm_system_free((void *)stmt->params);
   }
   for (i = 0; i < stmt->col_cap; i++) {
     if (stmt->cols[i].heap_buf) {
@@ -3044,6 +3081,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_connect_raw(
                                        "SQLDriverConnect",
                                        C_ORM_ERROR_CONNECTION);
   }
+  conn->connected = 1;
 
   *out_db = db;
   return C_ORM_OK;
@@ -3578,7 +3616,23 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_execute_batch(
     goto cleanup;
   }
 
-  {
+  if ((conn->prefer_wide || !conn->api->SQLPrepare) && conn->api->SQLPrepareW) {
+    size_t slen = strlen(sql);
+    c_orm_sqlwchar_t *wsql = NULL;
+    size_t wunits = 0;
+    rc = c_orm_system_malloc((slen + 1) * sizeof(c_orm_sqlwchar_t),
+                             (void **)&wsql);
+    if (rc != C_ORM_OK) {
+      goto cleanup;
+    }
+    rc = c_orm_utf8_to_utf16(sql, slen, 0, wsql, slen + 1, &wunits);
+    if (rc != C_ORM_OK) {
+      c_orm_system_free(wsql);
+      goto cleanup;
+    }
+    sret = conn->api->SQLPrepareW(hstmt, wsql, (c_orm_sqlinteger_t)wunits);
+    c_orm_system_free(wsql);
+  } else if (conn->api->SQLPrepare) {
     char *sql_mut = NULL;
     rc = c_orm_strdup(sql, &sql_mut);
     if (rc != C_ORM_OK) {
@@ -3587,20 +3641,25 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_execute_batch(
     sret =
         conn->api->SQLPrepare(hstmt, (c_orm_sqlchar_t *)sql_mut, C_ORM_SQL_NTS);
     c_orm_system_free(sql_mut);
+  } else {
+    rc = C_ORM_ERROR_DRIVER_LOAD;
+    goto cleanup;
   }
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
-    odbc_batch_buffers_free(col_count, col_bufs, col_inds, status_arr);
-    return odbc_harvest_and_free_stmt(db, hstmt, "SQLPrepare(batch)",
-                                      C_ORM_ERROR_SQL);
+    rc = odbc_harvest_and_free_stmt(db, hstmt, "SQLPrepare(batch)",
+                                    C_ORM_ERROR_SQL);
+    hstmt = C_ORM_SQL_NULL_HANDLE;
+    goto cleanup;
   }
 
   sret = conn->api->SQLSetStmtAttr(hstmt, C_ORM_SQL_ATTR_PARAMSET_SIZE,
                                    (c_orm_sqlpointer_t)row_count,
                                    C_ORM_SQL_IS_UINTEGER);
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
-    odbc_batch_buffers_free(col_count, col_bufs, col_inds, status_arr);
-    return odbc_harvest_and_free_stmt(
-        db, hstmt, "SQLSetStmtAttr(PARAMSET_SIZE)", C_ORM_ERROR_BIND);
+    rc = odbc_harvest_and_free_stmt(db, hstmt, "SQLSetStmtAttr(PARAMSET_SIZE)",
+                                    C_ORM_ERROR_BIND);
+    hstmt = C_ORM_SQL_NULL_HANDLE;
+    goto cleanup;
   }
   conn->api->SQLSetStmtAttr(hstmt, C_ORM_SQL_ATTR_PARAMS_PROCESSED_PTR,
                             (c_orm_sqlpointer_t)&processed,
@@ -3719,17 +3778,19 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_execute_batch(
     }
 
     if (!C_ORM_SQL_SUCCEEDED(sret)) {
-      odbc_batch_buffers_free(col_count, col_bufs, col_inds, status_arr);
-      return odbc_harvest_and_free_stmt(db, hstmt, "SQLBindParameter(batch)",
-                                        C_ORM_ERROR_BIND);
+      rc = odbc_harvest_and_free_stmt(db, hstmt, "SQLBindParameter(batch)",
+                                      C_ORM_ERROR_BIND);
+      hstmt = C_ORM_SQL_NULL_HANDLE;
+      goto cleanup;
     }
   }
 
   sret = conn->api->SQLExecute(hstmt);
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
-    odbc_batch_buffers_free(col_count, col_bufs, col_inds, status_arr);
-    return odbc_harvest_and_free_stmt(db, hstmt, "SQLExecute(batch)",
-                                      C_ORM_ERROR_STEP);
+    rc = odbc_harvest_and_free_stmt(db, hstmt, "SQLExecute(batch)",
+                                    C_ORM_ERROR_STEP);
+    hstmt = C_ORM_SQL_NULL_HANDLE;
+    goto cleanup;
   }
 
   if (out_rows_processed) {
@@ -3737,7 +3798,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_execute_batch(
   }
 
 cleanup:
+  if (hstmt) {
+    conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, hstmt);
+  }
   odbc_batch_buffers_free(col_count, col_bufs, col_inds, status_arr);
-  conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, hstmt);
   return rc;
 }

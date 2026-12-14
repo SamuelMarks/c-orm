@@ -23,16 +23,16 @@ c_orm_error_t Users_Array_init(struct Users_Array *arr,
   c_orm_error_t rc;
   if (!arr)
     return C_ORM_ERROR_MEMORY;
+  arr->data = NULL;
   arr->length = 0;
-  arr->capacity = initial_capacity;
+  arr->capacity = 0;
   if (initial_capacity > 0) {
     rc = c_orm_system_calloc(initial_capacity, sizeof(struct Users),
                              (void **)&arr->data);
     if (rc != C_ORM_OK) {
       return rc;
     }
-  } else {
-    arr->data = NULL;
+    arr->capacity = initial_capacity;
   }
   return C_ORM_OK;
 }
@@ -287,16 +287,16 @@ c_orm_error_t Posts_Array_init(struct Posts_Array *arr,
   c_orm_error_t rc;
   if (!arr)
     return C_ORM_ERROR_MEMORY;
+  arr->data = NULL;
   arr->length = 0;
-  arr->capacity = initial_capacity;
+  arr->capacity = 0;
   if (initial_capacity > 0) {
     rc = c_orm_system_calloc(initial_capacity, sizeof(struct Posts),
                              (void **)&arr->data);
     if (rc != C_ORM_OK) {
       return rc;
     }
-  } else {
-    arr->data = NULL;
+    arr->capacity = initial_capacity;
   }
   return C_ORM_OK;
 }
@@ -520,16 +520,16 @@ c_orm_error_t Oauth2_tokens_Array_init(struct Oauth2_tokens_Array *arr,
   c_orm_error_t rc;
   if (!arr)
     return C_ORM_ERROR_MEMORY;
+  arr->data = NULL;
   arr->length = 0;
-  arr->capacity = initial_capacity;
+  arr->capacity = 0;
   if (initial_capacity > 0) {
     rc = c_orm_system_calloc(initial_capacity, sizeof(struct Oauth2_tokens),
                              (void **)&arr->data);
     if (rc != C_ORM_OK) {
       return rc;
     }
-  } else {
-    arr->data = NULL;
+    arr->capacity = initial_capacity;
   }
   return C_ORM_OK;
 }

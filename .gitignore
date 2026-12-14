@@ -8,6 +8,7 @@ Testing/
 build/
 build_*/
 build-*/
+build_cov
 out/
 bin/
 CMakeCache.txt

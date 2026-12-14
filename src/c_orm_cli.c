@@ -5,6 +5,7 @@
 
 /* clang-format off */
 #include "c_orm_safe_crt.h"
+#include "c_orm_fs.h"
 #include "c_orm_api.h"
 #include "c_orm_migrations.h"
 #include "c_orm_sqlite.h"
@@ -16,21 +17,12 @@
 #include "c_orm_copybook.h"
 #include "c_orm_sql.h"
 #include "c_orm_string_builder.h"
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-
-#if defined(_WIN32) || defined(_WIN64)
-#include <direct.h>
-#define MKDIR(path) _mkdir(path)
 #if defined(_MSC_VER) && defined(_DEBUG)
 #include <crtdbg.h>
-#endif
-#else
-#include <sys/stat.h>
-#define MKDIR(path) mkdir(path, 0777)
 #endif
 /* clang-format on */
 
@@ -310,6 +302,15 @@ static c_orm_error_t cli_migs_cleanup_free(c_orm_migration_t *migs,
 }
 
 /**
+ * @brief Best-effort removal of a partially generated output file on error.
+ * @param path File path to remove.
+ * @return C_ORM_OK on removal or missing file, or IO error code.
+ */
+static c_orm_error_t cli_file_rm_cleanup_free(const char *path) {
+  return c_orm_fs_remove(path, NULL);
+}
+
+/**
  * @brief Introspects `table_name` on `db_str`, diffs against existing SQL
  * migrations in `dir_path`, and writes `.up.sql` and `.down.sql` files.
  * @param db_str Database connection URL.
@@ -324,8 +325,10 @@ static c_orm_error_t cli_generate_migration(const char *db_str,
   cdd_c_meta_t *schema = NULL;
   c_orm_migration_t *migs = NULL;
   size_t migs_count = 0;
-  char up_file[512];
-  char down_file[512];
+  char up_leaf[256];
+  char down_leaf[256];
+  char *up_file = NULL;
+  char *down_file = NULL;
   char ts_buf[32];
   unsigned long now_val;
   char rev[24];
@@ -367,7 +370,7 @@ static c_orm_error_t cli_generate_migration(const char *db_str,
 
   rc = c_orm_migration_load_dir(dir_path, &migs, &migs_count);
   if (rc != C_ORM_OK) {
-    if (rc == C_ORM_ERROR_MEMORY) {
+    if (rc != C_ORM_ERROR_NOT_FOUND) {
       cli_schema_cleanup_free(schema);
       return rc;
     }
@@ -383,7 +386,10 @@ static c_orm_error_t cli_generate_migration(const char *db_str,
     }
   }
 
-  MKDIR(dir_path);
+  rc = c_orm_fs_create_directories(dir_path);
+  if (rc != C_ORM_OK) {
+    goto gen_cleanup;
+  }
 
   now_val = (unsigned long)time(NULL);
   do {
@@ -395,13 +401,21 @@ static c_orm_error_t cli_generate_migration(const char *db_str,
   }
   ts_buf[tlen] = '\0';
 
-  rc = C_ORM_SPRINTF(up_file, sizeof(up_file), "%s/%s_auto_%s.up.sql", dir_path,
+  rc = C_ORM_SPRINTF(up_leaf, sizeof(up_leaf), "%s_auto_%s.up.sql", ts_buf,
+                     table_name);
+  if (rc != C_ORM_OK) {
+    goto gen_cleanup;
+  }
+  rc = C_ORM_SPRINTF(down_leaf, sizeof(down_leaf), "%s_auto_%s.down.sql",
                      ts_buf, table_name);
   if (rc != C_ORM_OK) {
     goto gen_cleanup;
   }
-  rc = C_ORM_SPRINTF(down_file, sizeof(down_file), "%s/%s_auto_%s.down.sql",
-                     dir_path, ts_buf, table_name);
+  rc = c_orm_fs_join_path(dir_path, up_leaf, &up_file);
+  if (rc != C_ORM_OK) {
+    goto gen_cleanup;
+  }
+  rc = c_orm_fs_join_path(dir_path, down_leaf, &down_file);
   if (rc != C_ORM_OK) {
     goto gen_cleanup;
   }
@@ -413,6 +427,7 @@ static c_orm_error_t cli_generate_migration(const char *db_str,
   rc = C_ORM_FOPEN(&fp_down, down_file, "wb");
   if (rc != C_ORM_OK) {
     fclose(fp_up);
+    cli_file_rm_cleanup_free(up_file);
     goto gen_cleanup;
   }
 
@@ -424,6 +439,8 @@ static c_orm_error_t cli_generate_migration(const char *db_str,
       if (rc != C_ORM_OK) {
         fclose(fp_up);
         fclose(fp_down);
+        cli_file_rm_cleanup_free(up_file);
+        cli_file_rm_cleanup_free(down_file);
         goto gen_cleanup;
       }
       if (!has_col) {
@@ -449,6 +466,8 @@ static c_orm_error_t cli_generate_migration(const char *db_str,
   rc = C_ORM_OK;
 
 gen_cleanup:;
+  c_orm_system_free(down_file);
+  c_orm_system_free(up_file);
   cli_migs_cleanup_free(migs, migs_count);
   cli_schema_cleanup_free(schema);
   return rc;
@@ -521,19 +540,23 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
   }
 
   if (strcmp(command, "init") == 0) {
-    errno = 0;
-    if (MKDIR(dir_path) == 0) {
-      printf("Created migrations directory at '%s'\n", dir_path);
-    } else if (errno == EEXIST) {
-      printf("Directory '%s' already exists\n", dir_path);
-    } else {
+    int created = 0;
+    rc = c_orm_fs_create_directory(dir_path, &created);
+    if (rc != C_ORM_OK) {
       printf("Could not create directory '%s'\n", dir_path);
       rc = C_ORM_ERROR_IO;
       goto cleanup;
     }
+    if (created) {
+      printf("Created migrations directory at '%s'\n", dir_path);
+    } else {
+      printf("Directory '%s' already exists\n", dir_path);
+    }
   } else if (strcmp(command, "create") == 0) {
-    char up_file[512];
-    char down_file[512];
+    char up_leaf[256];
+    char down_leaf[256];
+    char *up_file = NULL;
+    char *down_file = NULL;
     FILE *fp = NULL;
 
     if (!arg_name) {
@@ -542,20 +565,29 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
       goto cleanup;
     }
 
-    rc = C_ORM_SPRINTF(up_file, sizeof(up_file), "%s/%s.up.sql", dir_path,
-                       arg_name);
+    rc = C_ORM_SPRINTF(up_leaf, sizeof(up_leaf), "%s.up.sql", arg_name);
     if (rc != C_ORM_OK) {
       goto cleanup;
     }
-    rc = C_ORM_SPRINTF(down_file, sizeof(down_file), "%s/%s.down.sql", dir_path,
-                       arg_name);
+    rc = C_ORM_SPRINTF(down_leaf, sizeof(down_leaf), "%s.down.sql", arg_name);
     if (rc != C_ORM_OK) {
+      goto cleanup;
+    }
+    rc = c_orm_fs_join_path(dir_path, up_leaf, &up_file);
+    if (rc != C_ORM_OK) {
+      goto cleanup;
+    }
+    rc = c_orm_fs_join_path(dir_path, down_leaf, &down_file);
+    if (rc != C_ORM_OK) {
+      c_orm_system_free(up_file);
       goto cleanup;
     }
 
     rc = C_ORM_FOPEN(&fp, up_file, "w");
     if (rc != C_ORM_OK) {
       LOG_DEBUG("c_orm_cli_run: IO error opening up_file");
+      c_orm_system_free(down_file);
+      c_orm_system_free(up_file);
       rc = C_ORM_ERROR_IO;
       goto cleanup;
     }
@@ -566,11 +598,16 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
     rc = C_ORM_FOPEN(&fp, down_file, "w");
     if (rc != C_ORM_OK) {
       LOG_DEBUG("c_orm_cli_run: IO error opening down_file");
+      cli_file_rm_cleanup_free(up_file);
+      c_orm_system_free(down_file);
+      c_orm_system_free(up_file);
       rc = C_ORM_ERROR_IO;
       goto cleanup;
     }
     fclose(fp);
     printf("Created %s\n", down_file);
+    c_orm_system_free(down_file);
+    c_orm_system_free(up_file);
 
   } else if (strcmp(command, "generate") == 0) {
     rc = cli_generate_migration(db_str, dir_path, arg_name);
@@ -631,7 +668,12 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
       goto cleanup;
     }
     cli_replace_pairs_free(rep_bufs, num_reps);
-    MKDIR(argv[3]);
+    rc = c_orm_fs_create_directories(argv[3]);
+    if (rc != C_ORM_OK) {
+      c_orm_copybook_record_free(rec);
+      printf("Failed to create output directory (rc=%d).\n", (int)rc);
+      goto cleanup;
+    }
     rc = c_orm_copybook_generate_c_files(rec, argv[3]);
     if (rc != C_ORM_OK) {
       c_orm_copybook_record_free(rec);
@@ -811,7 +853,7 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
 
     rc = c_orm_migration_load_dir(dir_path, &migs, &migs_count);
     if (rc != C_ORM_OK) {
-      if (rc == C_ORM_ERROR_MEMORY) {
+      if (rc != C_ORM_ERROR_NOT_FOUND) {
         cli_conn_cleanup_free(db);
         goto cleanup;
       }
@@ -825,10 +867,10 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
         cli_conn_cleanup_free(db);
         goto cleanup;
       }
-      cli_migs_cleanup_free(migs, migs_count);
     } else {
       printf("No pending migrations found in %s\n", dir_path);
     }
+    cli_migs_cleanup_free(migs, migs_count);
     return db->vtable->disconnect(db);
   } else if (strcmp(command, "rollback") == 0) {
     c_orm_db_t *db = NULL;
@@ -862,7 +904,7 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
 
     rc = c_orm_migration_load_dir(dir_path, &migs, &migs_count);
     if (rc != C_ORM_OK) {
-      if (rc == C_ORM_ERROR_MEMORY) {
+      if (rc != C_ORM_ERROR_NOT_FOUND) {
         cli_conn_cleanup_free(db);
         goto cleanup;
       }
@@ -878,10 +920,10 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
         goto cleanup;
       }
       printf("Rollback completed.\n");
-      cli_migs_cleanup_free(migs, migs_count);
     } else {
       printf("No migrations found in %s to rollback.\n", dir_path);
     }
+    cli_migs_cleanup_free(migs, migs_count);
     return db->vtable->disconnect(db);
   } else if (strcmp(command, "status") == 0) {
     c_orm_db_t *db = NULL;

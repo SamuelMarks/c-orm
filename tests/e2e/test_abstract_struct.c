@@ -2176,6 +2176,84 @@ TEST test_abstract_decimal_odbc_db2_coverage(void) {
   }
   g_as_fail_finalize = 0;
   g_as_max_rows = 2;
+
+  /* Overwrite existing key under OOM + cdd_c_abstract_to_specific partial
+   * dynamic string rollback on subsequent field error */
+  {
+    cdd_c_abstract_struct_t as_rb;
+    cdd_c_variant_t v_rb;
+    char s_lit1[] = "init";
+    char s_lit2[] = "replacement";
+    char s_bad_dec[] = "NOT_DECIMAL";
+    /** @brief Local struct exercising partial string rollback on conversion. */
+    struct RbTarget {
+      /** @brief 32-bit integer field. */
+      int i32;
+      /** @brief Fixed-size inline string buffer. */
+      char s_fixed[8];
+      /** @brief Missing optional dynamic string pointer. */
+      char *s_missing;
+      /** @brief Type-mismatched dynamic string pointer. */
+      char *s_wrong_type;
+      /** @brief Duplicated dynamic string pointer rolled back on error. */
+      char *s_dyn;
+      /** @brief Decimal field receiving malformed input. */
+      c_orm_decimal_t dec;
+    } rb_out;
+    cdd_c_prop_meta_t rb_props[6];
+    cdd_c_meta_t rb_meta;
+
+    ASSERT_EQ(C_ORM_OK, cdd_c_abstract_struct_init(&as_rb));
+    v_rb.type = CDD_C_VARIANT_TYPE_STRING;
+    v_rb.value.s_val = s_lit1;
+    ASSERT_EQ(C_ORM_OK, cdd_c_abstract_set(&as_rb, "s_dyn", &v_rb));
+    v_rb.value.s_val = s_lit2;
+    astruct_oom_countdown = 0;
+    ASSERT_EQ(C_ORM_ERROR_MEMORY, cdd_c_abstract_set(&as_rb, "s_dyn", &v_rb));
+    astruct_oom_countdown = -1;
+
+    v_rb.type = CDD_C_VARIANT_TYPE_INT;
+    v_rb.value.i_val = 7;
+    ASSERT_EQ(C_ORM_OK, cdd_c_abstract_set(&as_rb, "i32", &v_rb));
+    ASSERT_EQ(C_ORM_OK, cdd_c_abstract_set(&as_rb, "s_wrong_type", &v_rb));
+    v_rb.type = CDD_C_VARIANT_TYPE_STRING;
+    v_rb.value.s_val = s_lit1;
+    ASSERT_EQ(C_ORM_OK, cdd_c_abstract_set(&as_rb, "s_fixed", &v_rb));
+    v_rb.value.s_val = s_bad_dec;
+    ASSERT_EQ(C_ORM_OK, cdd_c_abstract_set(&as_rb, "dec", &v_rb));
+
+    memset(rb_props, 0, sizeof(rb_props));
+    rb_props[0].name = "i32";
+    rb_props[0].type = "C_ORM_TYPE_INT32";
+    rb_props[0].offset = offsetof(struct RbTarget, i32);
+    rb_props[1].name = "s_fixed";
+    rb_props[1].type = "C_ORM_TYPE_STRING";
+    rb_props[1].offset = offsetof(struct RbTarget, s_fixed);
+    rb_props[1].length = sizeof(rb_out.s_fixed);
+    rb_props[2].name = "s_missing";
+    rb_props[2].type = "C_ORM_TYPE_STRING";
+    rb_props[2].offset = offsetof(struct RbTarget, s_missing);
+    rb_props[3].name = "s_wrong_type";
+    rb_props[3].type = "C_ORM_TYPE_STRING";
+    rb_props[3].offset = offsetof(struct RbTarget, s_wrong_type);
+    rb_props[4].name = "s_dyn";
+    rb_props[4].type = "C_ORM_TYPE_STRING";
+    rb_props[4].offset = offsetof(struct RbTarget, s_dyn);
+    rb_props[5].name = "dec";
+    rb_props[5].type = "C_ORM_TYPE_DECIMAL";
+    rb_props[5].offset = offsetof(struct RbTarget, dec);
+
+    memset(&rb_meta, 0, sizeof(rb_meta));
+    rb_meta.size = sizeof(rb_out);
+    rb_meta.props = rb_props;
+    rb_meta.num_props = 6;
+    memset(&rb_out, 0, sizeof(rb_out));
+    ASSERT_NEQ(C_ORM_OK,
+               cdd_c_abstract_to_specific(&rb_out, &as_rb, &rb_meta, 0));
+    ASSERT_EQ(NULL, rb_out.s_dyn);
+    ASSERT_EQ(C_ORM_OK, cdd_c_abstract_struct_free(&as_rb));
+  }
+
   c_orm_set_allocators(old_malloc, old_realloc, c_orm_free);
 
   ASSERT_EQ(C_ORM_OK, odb->vtable->disconnect(odb));

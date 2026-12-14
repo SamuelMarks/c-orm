@@ -1563,11 +1563,14 @@ extern void db2_dialect_suite(void);
 extern void copybook_suite(void);
 /** @brief Connection pool and optimistic concurrency test suite. */
 extern void pool_optimistic_suite(void);
+/** @brief Cross-platform `c-fs` filesystem utilities test suite. */
+extern void fs_suite(void);
 
 /**
  * @brief Orchestrates execution of all individual test suites.
  */
 static void run_all_suites(void) {
+  RUN_SUITE(fs_suite);
   RUN_SUITE(e2e_suite);
   RUN_SUITE(pool_optimistic_suite);
   RUN_SUITE(decimal_cobol_suite);

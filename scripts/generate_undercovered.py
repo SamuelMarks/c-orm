@@ -142,6 +142,13 @@ def get_compile_args():
             compile_args.extend(["-resource-dir", res_dirs[-1]])
 
     seen_inc = set()
+    for local_inc in (
+        "../c-fs/include",
+        "../c-str-span/c_str_span",
+        "../c89stringutils/c89stringutils",
+    ):
+        if os.path.isdir(local_inc):
+            compile_args.append(f"-I{local_inc}")
     for bdir in ("build", "build_cov", "build_gcc", "build_clang"):
         for sub in (
             "_deps/cdd_c-src/include",
@@ -152,6 +159,7 @@ def get_compile_args():
             "_deps/cfs-src/include",
             "_deps/c_str_span-src/include",
             "_deps/c_str_span-src/c_str_span",
+            "_deps/c_str_span-build",
             "_deps/c_str_span-build/c_str_span",
             "_deps/c89stringutils-src/include",
             "_deps/c89stringutils-src/c89stringutils",
@@ -215,9 +223,7 @@ def analyze_file(filepath, idx, compile_args):
         content = fp.read()
 
     comment_blocks = re.findall(r"/\*[\s\S]*?\*/", content)
-    has_file_doc = any(
-        re.search(r"[@\\]file\b", block) for block in comment_blocks
-    )
+    has_file_doc = any(re.search(r"[@\\]file\b", block) for block in comment_blocks)
 
     has_module_doc = (
         any(
@@ -240,10 +246,14 @@ def analyze_file(filepath, idx, compile_args):
         if not in_this_file(c.location, filepath):
             continue
 
-        if c.kind in (
-            clang.cindex.CursorKind.STRUCT_DECL,
-            clang.cindex.CursorKind.UNION_DECL,
-        ) and c.is_definition():
+        if (
+            c.kind
+            in (
+                clang.cindex.CursorKind.STRUCT_DECL,
+                clang.cindex.CursorKind.UNION_DECL,
+            )
+            and c.is_definition()
+        ):
             key = (c.location.line, c.location.column)
             if key not in struct_defs:
                 struct_defs[key] = c
@@ -412,9 +422,7 @@ def generate_report(output_path="UNDERCOVERED.md"):
 
     total_items = sum(r["total_items"] for r in reports)
     covered_items = sum(r["covered_items"] for r in reports)
-    overall_pct = (
-        (covered_items / total_items * 100.0) if total_items > 0 else 100.0
-    )
+    overall_pct = (covered_items / total_items * 100.0) if total_items > 0 else 100.0
 
     categories = {
         "headers": ("Public API Header Files (`include/`)", []),
@@ -652,9 +660,7 @@ def generate_test_report(
             else:
                 cov_map.pop(gen_models)
 
-    exec_header_items = sorted(
-        [k for k in cov_map if k.startswith("include/")]
-    )
+    exec_header_items = sorted([k for k in cov_map if k.startswith("include/")])
     src_items = sorted(
         [
             k
@@ -664,9 +670,7 @@ def generate_test_report(
     )
     ex_items = sorted([k for k in cov_map if k.startswith("examples/")])
     models_items = (
-        ["tests/e2e/pregen/Models.c"]
-        if "tests/e2e/pregen/Models.c" in cov_map
-        else []
+        ["tests/e2e/pregen/Models.c"] if "tests/e2e/pregen/Models.c" in cov_map else []
     )
     e2e_items = sorted(
         [
@@ -736,12 +740,8 @@ def generate_test_report(
         if cov_map[k]["branch_covered"] is not None
     )
 
-    overall_line_pct = (
-        (cov_lines * 100.0 / total_lines) if total_lines > 0 else 100.0
-    )
-    overall_func_pct = (
-        (cov_funcs * 100.0 / total_funcs) if total_funcs > 0 else 100.0
-    )
+    overall_line_pct = (cov_lines * 100.0 / total_lines) if total_lines > 0 else 100.0
+    overall_func_pct = (cov_funcs * 100.0 / total_funcs) if total_funcs > 0 else 100.0
     overall_branch_pct = (
         (cov_branches * 100.0 / total_branches) if total_branches > 0 else 100.0
     )
@@ -839,9 +839,7 @@ def generate_test_report(
         f_pct = (f_cov * 100.0 / f_tot) if f_tot > 0 else 100.0
         b_pct = (b_cov * 100.0 / b_tot) if b_tot > 0 else 100.0
         b_str = (
-            f"{b_cov:,} / {b_tot:,} ({b_pct:.1f}%)"
-            if b_tot > 0
-            else "N/A (0 branches)"
+            f"{b_cov:,} / {b_tot:,} ({b_pct:.1f}%)" if b_tot > 0 else "N/A (0 branches)"
         )
         covered_in_cat = sum(1 for k in items if k in fully_covered_set)
         cat_status = (

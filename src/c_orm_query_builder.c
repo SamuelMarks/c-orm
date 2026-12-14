@@ -769,8 +769,11 @@ c_orm_select_aggregate(c_orm_select_builder_t *builder, const char *func,
                        const char *column, const char *alias) {
   c_orm_error_t rc;
   const char *current_sql;
-  char *new_sql;
+  char *new_sql = NULL;
+  c_orm_string_builder_t *new_sb = NULL;
+  c_orm_string_builder_t *old_sb;
   size_t extra_len;
+  size_t total_cap;
   const char *select_star = "SELECT * FROM ";
   const char *from_pos;
 
@@ -786,98 +789,70 @@ c_orm_select_aggregate(c_orm_select_builder_t *builder, const char *func,
     return rc;
   }
 
+  extra_len = strlen(func) + strlen(column) + strlen(alias) + 32;
+  total_cap = strlen(current_sql) + extra_len;
+
   from_pos = strstr(current_sql, select_star);
   if (from_pos == current_sql) {
-    extra_len = strlen(func) + strlen(column) + strlen(alias) + 32;
-    new_sql = NULL;
-    rc =
-        c_orm_system_malloc(strlen(current_sql) + extra_len, (void **)&new_sql);
+    rc = c_orm_system_malloc(total_cap, (void **)&new_sql);
     if (rc != C_ORM_OK) {
       LOG_DEBUG("c_orm_select_aggregate: OOM new_sql 1");
       return rc;
     }
 
-    rc = C_ORM_SPRINTF(new_sql, strlen(current_sql) + extra_len,
-                       "SELECT %s(%s) AS %s FROM %s", func, column, alias,
-                       current_sql + 14);
+    rc = C_ORM_SPRINTF(new_sql, total_cap, "SELECT %s(%s) AS %s FROM %s", func,
+                       column, alias, current_sql + 14);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(new_sql);
-      return rc;
+      goto cleanup;
     }
-
-    rc = c_orm_string_builder_free(builder->sb);
-    builder->sb = NULL;
-    if (rc != C_ORM_OK) {
-      c_orm_system_free(new_sql);
-      return rc;
-    }
-    rc = c_orm_string_builder_init(&builder->sb);
-    if (rc != C_ORM_OK) {
-      LOG_DEBUG("c_orm_select_aggregate: reinit fail 1");
-      c_orm_system_free(new_sql);
-      return rc;
-    }
-    rc = c_orm_string_builder_append(builder->sb, new_sql);
-    if (rc != C_ORM_OK) {
-      c_orm_system_free(new_sql);
-      return rc;
-    }
-    c_orm_system_free(new_sql);
   } else {
+    size_t prefix_len;
     from_pos = strstr(current_sql, " FROM ");
     if (!from_pos) {
       LOG_DEBUG("c_orm_select_aggregate: no FROM clause");
       return C_ORM_ERROR_UNKNOWN;
-    } else {
-      size_t prefix_len = (size_t)(from_pos - current_sql);
-      extra_len = strlen(func) + strlen(column) + strlen(alias) + 32;
-      new_sql = NULL;
-      rc = c_orm_system_malloc(strlen(current_sql) + extra_len,
-                               (void **)&new_sql);
-      if (rc != C_ORM_OK) {
-        LOG_DEBUG("c_orm_select_aggregate: OOM new_sql 2");
-        return rc;
-      }
+    }
+    prefix_len = (size_t)(from_pos - current_sql);
+    rc = c_orm_system_malloc(total_cap, (void **)&new_sql);
+    if (rc != C_ORM_OK) {
+      LOG_DEBUG("c_orm_select_aggregate: OOM new_sql 2");
+      return rc;
+    }
 
-      rc = C_ORM_STRNCPY(new_sql, strlen(current_sql) + extra_len, current_sql,
-                         prefix_len);
-      if (rc != C_ORM_OK) {
-        c_orm_system_free(new_sql);
-        return rc;
-      }
-      new_sql[prefix_len] = '\0';
+    rc = C_ORM_STRNCPY(new_sql, total_cap, current_sql, prefix_len);
+    if (rc != C_ORM_OK) {
+      goto cleanup;
+    }
+    new_sql[prefix_len] = '\0';
 
-      rc = C_ORM_SPRINTF(new_sql + prefix_len,
-                         strlen(current_sql) + extra_len - prefix_len,
-                         ", %s(%s) AS %s%s", func, column, alias, from_pos);
-      if (rc != C_ORM_OK) {
-        c_orm_system_free(new_sql);
-        return rc;
-      }
-
-      rc = c_orm_string_builder_free(builder->sb);
-      builder->sb = NULL;
-      if (rc != C_ORM_OK) {
-        c_orm_system_free(new_sql);
-        return rc;
-      }
-      rc = c_orm_string_builder_init(&builder->sb);
-      if (rc != C_ORM_OK) {
-        LOG_DEBUG("c_orm_select_aggregate: reinit fail 2");
-        c_orm_system_free(new_sql);
-        return rc;
-      }
-      rc = c_orm_string_builder_append(builder->sb, new_sql);
-      if (rc != C_ORM_OK) {
-        c_orm_system_free(new_sql);
-        return rc;
-      }
-      c_orm_system_free(new_sql);
+    rc = C_ORM_SPRINTF(new_sql + prefix_len, total_cap - prefix_len,
+                       ", %s(%s) AS %s%s", func, column, alias, from_pos);
+    if (rc != C_ORM_OK) {
+      goto cleanup;
     }
   }
 
+  rc = c_orm_string_builder_init(&new_sb);
+  if (rc != C_ORM_OK) {
+    LOG_DEBUG("c_orm_select_aggregate: reinit fail");
+    goto cleanup;
+  }
+  rc = c_orm_string_builder_append(new_sb, new_sql);
+  if (rc != C_ORM_OK) {
+    goto cleanup;
+  }
+
+  old_sb = builder->sb;
+  builder->sb = new_sb;
+  new_sb = NULL;
+  rc = c_orm_string_builder_free(old_sb);
+  c_orm_system_free(new_sql);
   LOG_DEBUG("c_orm_select_aggregate: exit");
-  rc = C_ORM_OK;
+  return rc;
+
+cleanup:
+  c_orm_string_builder_free(new_sb);
+  c_orm_system_free(new_sql);
   return rc;
 }
 
@@ -1044,6 +1019,7 @@ c_orm_insert_builder_compile(c_orm_insert_builder_t *builder, char **out_sql) {
   if (!builder || !builder->meta->name || !out_sql) {
     return C_ORM_ERROR_UNKNOWN;
   }
+  *out_sql = NULL;
   if (builder->meta->num_columns == 0 || !builder->meta->columns) {
     return C_ORM_ERROR_VALIDATION;
   }
@@ -1069,8 +1045,8 @@ c_orm_insert_builder_compile(c_orm_insert_builder_t *builder, char **out_sql) {
       }
     }
     if (pk_count == 0) {
-      c_orm_string_builder_free(sb);
-      return C_ORM_ERROR_VALIDATION;
+      rc = C_ORM_ERROR_VALIDATION;
+      goto cleanup;
     }
 
     if ((rc = c_orm_string_builder_append(sb, "MERGE INTO ")) != C_ORM_OK ||
@@ -1078,46 +1054,38 @@ c_orm_insert_builder_compile(c_orm_insert_builder_t *builder, char **out_sql) {
             C_ORM_OK ||
         (rc = c_orm_string_builder_append(sb, " AS t USING (VALUES (")) !=
             C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup;
     }
     for (i = 0; i < builder->meta->num_columns; ++i) {
       if (i > 0 && (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup;
       }
       rc = c_orm_append_placeholder(sb, 0, i + 1);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup;
       }
     }
     if ((rc = c_orm_string_builder_append(sb, ")) AS s (")) != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup;
     }
     for (i = 0; i < builder->meta->num_columns; ++i) {
       if (i > 0 && (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup;
       }
       rc = c_orm_quote_identifier(sb, builder->meta->columns[i].name, '"');
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup;
       }
     }
     if ((rc = c_orm_string_builder_append(sb, ") ON (")) != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup;
     }
     k = 0;
     for (i = 0; i < builder->meta->num_columns; ++i) {
       if (builder->meta->columns[i].is_pk) {
         if (k > 0 &&
             (rc = c_orm_string_builder_append(sb, " AND ")) != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup;
         }
         if ((rc = c_orm_string_builder_append(sb, "t.")) != C_ORM_OK ||
             (rc = c_orm_quote_identifier(sb, builder->meta->columns[i].name,
@@ -1125,29 +1093,25 @@ c_orm_insert_builder_compile(c_orm_insert_builder_t *builder, char **out_sql) {
             (rc = c_orm_string_builder_append(sb, " = s.")) != C_ORM_OK ||
             (rc = c_orm_quote_identifier(sb, builder->meta->columns[i].name,
                                          '"')) != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup;
         }
         k++;
       }
     }
     if ((rc = c_orm_string_builder_append(sb, ")")) != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup;
     }
     if (non_pk_count > 0) {
       if ((rc = c_orm_string_builder_append(
                sb, " WHEN MATCHED THEN UPDATE SET ")) != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup;
       }
       k = 0;
       for (i = 0; i < builder->meta->num_columns; ++i) {
         if (!builder->meta->columns[i].is_pk) {
           if (k > 0 &&
               (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rc;
+            goto cleanup;
           }
           if ((rc = c_orm_string_builder_append(sb, "t.")) != C_ORM_OK ||
               (rc = c_orm_quote_identifier(sb, builder->meta->columns[i].name,
@@ -1155,8 +1119,7 @@ c_orm_insert_builder_compile(c_orm_insert_builder_t *builder, char **out_sql) {
               (rc = c_orm_string_builder_append(sb, " = s.")) != C_ORM_OK ||
               (rc = c_orm_quote_identifier(sb, builder->meta->columns[i].name,
                                            '"')) != C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rc;
+            goto cleanup;
           }
           k++;
         }
@@ -1164,112 +1127,94 @@ c_orm_insert_builder_compile(c_orm_insert_builder_t *builder, char **out_sql) {
     }
     if ((rc = c_orm_string_builder_append(
              sb, " WHEN NOT MATCHED THEN INSERT (")) != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup;
     }
     for (i = 0; i < builder->meta->num_columns; ++i) {
       if (i > 0 && (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup;
       }
       rc = c_orm_quote_identifier(sb, builder->meta->columns[i].name, '"');
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup;
       }
     }
     if ((rc = c_orm_string_builder_append(sb, ") VALUES (")) != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup;
     }
     for (i = 0; i < builder->meta->num_columns; ++i) {
       if (i > 0 && (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup;
       }
       if ((rc = c_orm_string_builder_append(sb, "s.")) != C_ORM_OK ||
           (rc = c_orm_quote_identifier(sb, builder->meta->columns[i].name,
                                        '"')) != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup;
       }
     }
     if ((rc = c_orm_string_builder_append(sb, ")")) != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup;
     }
   } else {
     if ((rc = c_orm_string_builder_append(sb, "INSERT INTO ")) != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup;
     }
     if (quote_db2) {
       rc = c_orm_quote_qualified_identifier(sb, builder->meta->name, '"');
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup;
       }
     } else {
       rc = c_orm_string_builder_append(sb, builder->meta->name);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup;
       }
     }
     rc = c_orm_string_builder_append(sb, " (");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup;
     }
 
     for (i = 0; i < builder->meta->num_columns; ++i) {
       if (i > 0) {
         rc = c_orm_string_builder_append(sb, ", ");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup;
         }
       }
       if (quote_db2) {
         rc = c_orm_quote_identifier(sb, builder->meta->columns[i].name, '"');
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup;
         }
       } else {
         rc = c_orm_string_builder_append(sb, builder->meta->columns[i].name);
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup;
         }
       }
     }
 
     rc = c_orm_string_builder_append(sb, ") VALUES (");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup;
     }
 
     for (i = 0; i < builder->meta->num_columns; ++i) {
       if (i > 0) {
         rc = c_orm_string_builder_append(sb, ", ");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup;
         }
       }
       rc = c_orm_append_placeholder(sb, builder->is_postgres, i + 1);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup;
       }
     }
 
     rc = c_orm_string_builder_append(sb, ")");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup;
     }
 
     if (builder->is_upsert) {
@@ -1277,15 +1222,13 @@ c_orm_insert_builder_compile(c_orm_insert_builder_t *builder, char **out_sql) {
       if (builder->dialect == C_ORM_DIALECT_MYSQL) {
         if ((rc = c_orm_string_builder_append(
                  sb, " ON DUPLICATE KEY UPDATE ")) != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup;
         }
         for (i = 0; i < builder->meta->num_columns; ++i) {
           if (!builder->meta->columns[i].is_pk) {
             if (k > 0 &&
                 (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-              c_orm_string_builder_free(sb);
-              return rc;
+              goto cleanup;
             }
             if ((rc = c_orm_string_builder_append(
                      sb, builder->meta->columns[i].name)) != C_ORM_OK ||
@@ -1294,8 +1237,7 @@ c_orm_insert_builder_compile(c_orm_insert_builder_t *builder, char **out_sql) {
                 (rc = c_orm_string_builder_append(
                      sb, builder->meta->columns[i].name)) != C_ORM_OK ||
                 (rc = c_orm_string_builder_append(sb, ")")) != C_ORM_OK) {
-              c_orm_string_builder_free(sb);
-              return rc;
+              goto cleanup;
             }
             k++;
           }
@@ -1304,20 +1246,17 @@ c_orm_insert_builder_compile(c_orm_insert_builder_t *builder, char **out_sql) {
         size_t non_pk = 0;
         if ((rc = c_orm_string_builder_append(sb, " ON CONFLICT (")) !=
             C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rc;
+          goto cleanup;
         }
         for (i = 0; i < builder->meta->num_columns; ++i) {
           if (builder->meta->columns[i].is_pk) {
             if (k > 0 &&
                 (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-              c_orm_string_builder_free(sb);
-              return rc;
+              goto cleanup;
             }
             if ((rc = c_orm_string_builder_append(
                      sb, builder->meta->columns[i].name)) != C_ORM_OK) {
-              c_orm_string_builder_free(sb);
-              return rc;
+              goto cleanup;
             }
             k++;
           } else {
@@ -1327,22 +1266,19 @@ c_orm_insert_builder_compile(c_orm_insert_builder_t *builder, char **out_sql) {
         if (non_pk == 0) {
           if ((rc = c_orm_string_builder_append(sb, ") DO NOTHING")) !=
               C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rc;
+            goto cleanup;
           }
         } else {
           if ((rc = c_orm_string_builder_append(sb, ") DO UPDATE SET ")) !=
               C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rc;
+            goto cleanup;
           }
           k = 0;
           for (i = 0; i < builder->meta->num_columns; ++i) {
             if (!builder->meta->columns[i].is_pk) {
               if (k > 0 &&
                   (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-                c_orm_string_builder_free(sb);
-                return rc;
+                goto cleanup;
               }
               if ((rc = c_orm_string_builder_append(
                        sb, builder->meta->columns[i].name)) != C_ORM_OK ||
@@ -1350,8 +1286,7 @@ c_orm_insert_builder_compile(c_orm_insert_builder_t *builder, char **out_sql) {
                       C_ORM_OK ||
                   (rc = c_orm_string_builder_append(
                        sb, builder->meta->columns[i].name)) != C_ORM_OK) {
-                c_orm_string_builder_free(sb);
-                return rc;
+                goto cleanup;
               }
               k++;
             }
@@ -1363,27 +1298,27 @@ c_orm_insert_builder_compile(c_orm_insert_builder_t *builder, char **out_sql) {
 
   rc = c_orm_string_builder_get(sb, &sql_str);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
 
   len = strlen(sql_str);
-  *out_sql = NULL;
   rc = c_orm_system_malloc(len + 1, (void **)out_sql);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
   rc = C_ORM_STRCPY(*out_sql, len + 1, sql_str);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
     c_orm_system_free(*out_sql);
     *out_sql = NULL;
-    return rc;
+    goto cleanup;
   }
   c_orm_string_builder_free(sb);
   LOG_DEBUG("c_orm_insert_builder_compile: exit");
   return C_ORM_OK;
+
+cleanup:
+  c_orm_string_builder_free(sb);
+  return rc;
 }
 
 /**

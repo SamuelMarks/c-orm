@@ -11,6 +11,7 @@ extern "C" {
 /* clang-format off */
 #include "c_orm_safe_crt.h"
 #include "c_orm_api.h"
+#include "c_orm_fs.h"
 #include "c_orm_migrations.h"
 #include "c_orm_odbc.h"
 #include "c_orm_odbc_abi.h"
@@ -21,15 +22,9 @@ extern "C" {
 #include "test_assert_zero_branch.h"
 #include <stdlib.h>
 #include <string.h>
-#if defined(_WIN32) || defined(_MSC_VER)
-#include <direct.h>
-#define MIG_MKDIR(p) _mkdir(p)
-#define MIG_RMDIR(p) _rmdir(p)
-#else
-#include <sys/stat.h>
+#if !defined(_WIN32) && !defined(_MSC_VER) && !defined(__EMSCRIPTEN__) &&      \
+    !defined(__CYGWIN__)
 #include <unistd.h>
-#define MIG_MKDIR(p) mkdir(p, 0777)
-#define MIG_RMDIR(p) rmdir(p)
 #endif
 /* clang-format on */
 
@@ -579,15 +574,10 @@ TEST test_migration_load_and_free_branches(void) {
   /* Create real empty and populated migration directories on disk */
   {
     FILE *fp = NULL;
-    int mk_rc;
-    remove("test_migs_real_dir/001_first.up.sql");
-    remove("test_migs_real_dir/001_first.down.sql");
-    remove("test_migs_real_dir/002_second.sql");
-    remove("test_migs_real_dir/README.txt");
-    mk_rc = MIG_MKDIR("test_migs_empty_dir");
-    ASSERT_NEQ(-999, mk_rc);
-    mk_rc = MIG_MKDIR("test_migs_real_dir");
-    ASSERT_NEQ(-999, mk_rc);
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_migs_empty_dir", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_migs_real_dir", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_migs_empty_dir"));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_migs_real_dir"));
     ASSERT_EQ(C_ORM_OK,
               C_ORM_FOPEN(&fp, "test_migs_real_dir/002_second.sql", "wb"));
     fprintf(fp, "-- UP\nCREATE TABLE t2(id int);\n-- DOWN\nDROP TABLE t2;\n");
@@ -995,6 +985,9 @@ TEST test_migrate_all_failure_branches(void) {
     ASSERT_EQ(C_ORM_ERROR_SQL, c_orm_migration_unlock(db));
     fail_unlock = 0;
 
+    db->driver_name = "mariadb";
+    ASSERT_EQ(C_ORM_OK, c_orm_migration_unlock(db));
+
     printf("DEBUG: Starting unknown unlock test\n");
     fflush(stdout);
     db->driver_name = "unknown";
@@ -1204,12 +1197,8 @@ TEST test_migrate_up_down_branches(void) {
   err = c_orm_migrate_down(db, "test_migs_real_dir", 2, NULL);
   ASSERT_EQ(C_ORM_OK, err);
 
-  ASSERT_EQ(0, remove("test_migs_real_dir/001_first.up.sql"));
-  ASSERT_EQ(0, remove("test_migs_real_dir/001_first.down.sql"));
-  ASSERT_EQ(0, remove("test_migs_real_dir/002_second.sql"));
-  ASSERT_EQ(0, remove("test_migs_real_dir/README.txt"));
-  ASSERT_EQ(0, MIG_RMDIR("test_migs_empty_dir"));
-  ASSERT_EQ(0, MIG_RMDIR("test_migs_real_dir"));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_migs_empty_dir", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_migs_real_dir", NULL));
 
   ASSERT_EQ(C_ORM_OK, db->vtable->disconnect(db));
   PASS();
@@ -2662,14 +2651,13 @@ TEST test_migrations_db2_odbc_and_dir_exhaustive(void) {
     char long_sq2[260];
     char long_nousc[260];
     int k;
-    int os_rc;
 
     ASSERT_EQ(C_ORM_ERROR_VALIDATION,
               c_orm_migration_load_dir("", &migs, &mcnt));
 
     /* Isolated .down.sql and .sql (up-only) slot-allocation OOM */
-    os_rc = MIG_MKDIR("test_migs_dn_oom");
-    ASSERT_NEQ(-999, os_rc);
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_migs_dn_oom", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_migs_dn_oom"));
     ASSERT_EQ(C_ORM_OK,
               C_ORM_FOPEN(&fp, "test_migs_dn_oom/0_a.down.sql", "wb"));
     fputs("SELECT 1;", fp);
@@ -2688,12 +2676,10 @@ TEST test_migrations_db2_odbc_and_dir_exhaustive(void) {
       oom_active = 0;
       ASSERT(step < 30);
     }
-    ASSERT_EQ(0, remove("test_migs_dn_oom/0_a.down.sql"));
-    os_rc = MIG_RMDIR("test_migs_dn_oom");
-    ASSERT_NEQ(-999, os_rc);
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_migs_dn_oom", NULL));
 
-    os_rc = MIG_MKDIR("test_migs_sq_oom");
-    ASSERT_NEQ(-999, os_rc);
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_migs_sq_oom", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_migs_sq_oom"));
     ASSERT_EQ(C_ORM_OK, C_ORM_FOPEN(&fp, "test_migs_sq_oom/a.sql", "wb"));
     fputs("-- UP\nSELECT 1;\n", fp);
     fclose(fp);
@@ -2714,13 +2700,10 @@ TEST test_migrations_db2_odbc_and_dir_exhaustive(void) {
       oom_active = 0;
       ASSERT(step < 40);
     }
-    ASSERT_EQ(0, remove("test_migs_sq_oom/a.sql"));
-    ASSERT_EQ(0, remove("test_migs_sq_oom/ab.sql"));
-    os_rc = MIG_RMDIR("test_migs_sq_oom");
-    ASSERT_NEQ(-999, os_rc);
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_migs_sq_oom", NULL));
 
-    os_rc = MIG_MKDIR(mdir);
-    ASSERT_NEQ(-999, os_rc);
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all(mdir, NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories(mdir));
 
     for (k = 0; k < 10; k++) {
       char pbuf[128];
@@ -2810,15 +2793,21 @@ TEST test_migrations_db2_odbc_and_dir_exhaustive(void) {
 #if !defined(_WIN32) && !defined(_MSC_VER) && !defined(__EMSCRIPTEN__) &&      \
     !defined(__CYGWIN__)
     ASSERT(geteuid() != 0);
-    ASSERT_EQ(0, chmod("test_migs_ex_dir/001_z.up.sql", 0));
+    ASSERT_EQ(C_ORM_OK,
+              c_orm_fs_set_permissions("test_migs_ex_dir/001_z.up.sql", 0U));
     ASSERT_EQ(C_ORM_ERROR_IO, c_orm_migration_load_dir(mdir, &migs, &mcnt));
-    ASSERT_EQ(0, chmod("test_migs_ex_dir/001_z.up.sql", 0644));
-    ASSERT_EQ(0, chmod("test_migs_ex_dir/000_m0.down.sql", 0));
+    ASSERT_EQ(C_ORM_OK,
+              c_orm_fs_set_permissions("test_migs_ex_dir/001_z.up.sql", 0644U));
+    ASSERT_EQ(C_ORM_OK,
+              c_orm_fs_set_permissions("test_migs_ex_dir/000_m0.down.sql", 0U));
     ASSERT_EQ(C_ORM_ERROR_IO, c_orm_migration_load_dir(mdir, &migs, &mcnt));
-    ASSERT_EQ(0, chmod("test_migs_ex_dir/000_m0.down.sql", 0644));
-    ASSERT_EQ(0, chmod("test_migs_ex_dir/000_m0.sql", 0));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_set_permissions(
+                            "test_migs_ex_dir/000_m0.down.sql", 0644U));
+    ASSERT_EQ(C_ORM_OK,
+              c_orm_fs_set_permissions("test_migs_ex_dir/000_m0.sql", 0U));
     ASSERT_NEQ(C_ORM_OK, c_orm_migration_load_dir(mdir, &migs, &mcnt));
-    ASSERT_EQ(0, chmod("test_migs_ex_dir/000_m0.sql", 0644));
+    ASSERT_EQ(C_ORM_OK,
+              c_orm_fs_set_permissions("test_migs_ex_dir/000_m0.sql", 0644U));
 #endif
 
     ASSERT_EQ(C_ORM_OK, c_orm_migration_load_dir(mdir, &migs, &mcnt));
@@ -2865,27 +2854,28 @@ TEST test_migrations_db2_odbc_and_dir_exhaustive(void) {
       char pbuf[128];
       ASSERT_EQ(C_ORM_OK, C_ORM_SPRINTF(pbuf, sizeof(pbuf),
                                         "%s/%03d_m%d.up.sql", mdir, k, k));
-      ASSERT_EQ(0, remove(pbuf));
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_remove(pbuf, NULL));
     }
-    ASSERT_EQ(0, remove("test_migs_ex_dir/_lead.up.sql"));
-    ASSERT_EQ(0, remove("test_migs_ex_dir/001_z.up.sql"));
-    ASSERT_EQ(0, remove("test_migs_ex_dir/000_m0.down.sql"));
-    ASSERT_EQ(0, remove("test_migs_ex_dir/000_m0.sql"));
-    ASSERT_EQ(0, remove("test_migs_ex_dir/nounderscore.sql"));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_migs_ex_dir/_lead.up.sql", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_migs_ex_dir/001_z.up.sql", NULL));
+    ASSERT_EQ(C_ORM_OK,
+              c_orm_fs_remove("test_migs_ex_dir/000_m0.down.sql", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_migs_ex_dir/000_m0.sql", NULL));
+    ASSERT_EQ(C_ORM_OK,
+              c_orm_fs_remove("test_migs_ex_dir/nounderscore.sql", NULL));
 #if !defined(_WIN32) && !defined(_MSC_VER) && !defined(__CYGWIN__)
-    ASSERT_EQ(0, remove("test_migs_ex_dir/a\\b"));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_migs_ex_dir/a\\b", NULL));
 #else
-    ASSERT_EQ(0, remove("test_migs_ex_dir/ab"));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_migs_ex_dir/ab", NULL));
 #endif
-    ASSERT_EQ(0, remove(long_up1));
-    ASSERT_EQ(0, remove(long_up2));
-    ASSERT_EQ(0, remove(long_dn1));
-    ASSERT_EQ(0, remove(long_dn2));
-    ASSERT_EQ(0, remove(long_sq1));
-    ASSERT_EQ(0, remove(long_sq2));
-    ASSERT_EQ(0, remove(long_nousc));
-    os_rc = MIG_RMDIR(mdir);
-    ASSERT_NEQ(-999, os_rc);
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove(long_up1, NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove(long_up2, NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove(long_dn1, NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove(long_dn2, NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove(long_sq1, NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove(long_sq2, NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove(long_nousc, NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all(mdir, NULL));
   }
 
   ASSERT_EQ(C_ORM_OK, db2_db->vtable->disconnect(db2_db));

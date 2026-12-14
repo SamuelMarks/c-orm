@@ -76,6 +76,10 @@ def parse_cmake_cache(cov_dir):
                 compiler = line.split("=", 1)[1].strip()
             elif line.startswith("CMAKE_C_COMPILER_ID:"):
                 compiler_id = line.split("=", 1)[1].strip()
+            elif line.startswith("C_ORM_COVERAGE:BOOL=") and line.split("=", 1)[
+                1
+            ].strip().upper() in ("ON", "TRUE", "1", "YES"):
+                has_cov = True
             elif line.startswith(
                 ("CMAKE_C_FLAGS", "CMAKE_EXE_LINKER_FLAGS", "CMAKE_SHARED_LINKER_FLAGS")
             ) and any(tok in line for tok in cov_tokens):
@@ -461,7 +465,11 @@ def get_doc_coverage():
                     if stripped.startswith("#"):
                         continue
                     if "_API " in stripped or stripped.startswith(decl_prefixes):
-                        if ";" in stripped and "(" not in stripped and "typedef" not in stripped:
+                        if (
+                            ";" in stripped
+                            and "(" not in stripped
+                            and "typedef" not in stripped
+                        ):
                             continue
                         total_decls += 1
                         j = i - 1

@@ -6,6 +6,7 @@
  */
 /* clang-format off */
 #include "c_orm_api.h"
+#include "c_orm_uuid.h"
 #include "c_orm_db.h"
 #include "c_orm_sql.h"
 #include "c_orm_string_builder.h"
@@ -1522,48 +1523,114 @@ static void test_c_orm_deep_free(void) {
  */
 static void test_c_orm_deep_copy(void) {
   static char c_mut_s6[] = "hello";
+  static unsigned char c_blob_bytes[3] = {1, 2, 3};
+  static c_orm_point_t c_poly_pts[2] = {{1.0, 2.0}, {3.0, 4.0}};
 
-  char src[1024] = {0};
-  char dest[1024] = {0};
+  /** @brief Composite struct exercising blob, polygon, and decimal deep copy.
+   */
+  struct DeepCopyRich {
+    /** @brief Dynamic string pointer. */
+    char *s;
+    /** @brief Scalar integer pointer. */
+    int *ip;
+    /** @brief Scalar double pointer. */
+    double *dp;
+    /** @brief Null string pointer. */
+    char *s_null;
+    /** @brief Inline integer field. */
+    int plain_i;
+    /** @brief Nullable decimal pointer. */
+    c_orm_decimal_t *decp;
+    /** @brief Non-empty binary blob. */
+    c_orm_blob_t blob_full;
+    /** @brief Zero-size binary blob with non-NULL buffer. */
+    c_orm_blob_t blob_zero_sz;
+    /** @brief Empty NULL binary blob. */
+    c_orm_blob_t blob_empty;
+    /** @brief Non-empty spatial polygon. */
+    c_orm_polygon_t poly_full;
+    /** @brief Zero-point spatial polygon with non-NULL buffer. */
+    c_orm_polygon_t poly_zero_pts;
+    /** @brief Empty NULL spatial polygon. */
+    c_orm_polygon_t poly_empty;
+  } src, dest;
   struct cdd_c_meta m;
-  struct cdd_c_prop_meta props[5];
-  char *ptr = c_mut_s6;
+  struct cdd_c_prop_meta props[13];
   int int_val = 42;
-  int *ptr2 = &int_val;
-  char *ptr_null = NULL;
+  double dbl_val = 3.5;
+  c_orm_decimal_t dec_val;
+
+  memset(&src, 0, sizeof(src));
+  memset(&dest, 0, sizeof(dest));
+  memset(&dec_val, 0, sizeof(dec_val));
+  src.s = c_mut_s6;
+  src.ip = &int_val;
+  src.dp = &dbl_val;
+  src.s_null = NULL;
+  src.plain_i = 7;
+  src.decp = &dec_val;
+  src.blob_full.data = c_blob_bytes;
+  src.blob_full.size = 3;
+  src.blob_zero_sz.data = c_blob_bytes;
+  src.blob_zero_sz.size = 0;
+  src.poly_full.points = c_poly_pts;
+  src.poly_full.num_points = 2;
+  src.poly_zero_pts.points = c_poly_pts;
+  src.poly_zero_pts.num_points = 0;
 
   memset(&m, 0, sizeof(m));
   memset(props, 0, sizeof(props));
-  props[0].name = "ptr";
+  props[0].name = "s";
   props[0].type = "char *";
-  props[0].offset = 0;
-  props[1].name = "ptr2";
-  props[1].type = "int *"; /* Not char * */
-  props[1].offset = sizeof(void *);
+  props[0].offset = offsetof(struct DeepCopyRich, s);
+  props[1].name = "ip";
+  props[1].type = "int *";
+  props[1].offset = offsetof(struct DeepCopyRich, ip);
   props[2].name = "null_type";
   props[2].type = NULL;
   props[2].offset = 0;
-  props[3].name = "null_ptr";
+  props[3].name = "s_null";
   props[3].type = "char *";
-  props[3].offset = 2 * sizeof(void *);
-  props[4].name = "no_star";
+  props[3].offset = offsetof(struct DeepCopyRich, s_null);
+  props[4].name = "plain_i";
   props[4].type = "int";
-  props[4].offset = 0;
+  props[4].offset = offsetof(struct DeepCopyRich, plain_i);
+  props[5].name = "decp";
+  props[5].type = "c_orm_decimal_t *";
+  props[5].offset = offsetof(struct DeepCopyRich, decp);
+  props[6].name = "blob_full";
+  props[6].type = "c_orm_blob_t";
+  props[6].offset = offsetof(struct DeepCopyRich, blob_full);
+  props[7].name = "blob_zero_sz";
+  props[7].type = "c_orm_blob_t";
+  props[7].offset = offsetof(struct DeepCopyRich, blob_zero_sz);
+  props[8].name = "blob_empty";
+  props[8].type = "c_orm_blob_t";
+  props[8].offset = offsetof(struct DeepCopyRich, blob_empty);
+  props[9].name = "poly_full";
+  props[9].type = "c_orm_polygon_t";
+  props[9].offset = offsetof(struct DeepCopyRich, poly_full);
+  props[10].name = "poly_zero_pts";
+  props[10].type = "c_orm_polygon_t";
+  props[10].offset = offsetof(struct DeepCopyRich, poly_zero_pts);
+  props[11].name = "poly_empty";
+  props[11].type = "c_orm_polygon_t";
+  props[11].offset = offsetof(struct DeepCopyRich, poly_empty);
+  props[12].name = "dp";
+  props[12].type = "double *";
+  props[12].offset = offsetof(struct DeepCopyRich, dp);
 
-  m.num_props = 5;
+  m.num_props = 13;
   m.props = props;
-  m.size = 1024;
+  m.size = sizeof(src);
 
-  memcpy(src, &ptr, sizeof(char *));
-  memcpy(src + sizeof(void *), &ptr2, sizeof(void *));
-  memcpy(src + 2 * sizeof(void *), &ptr_null, sizeof(void *));
-
-  if (c_orm_deep_copy(&m, dest, src) == C_ORM_OK) {
-    c_orm_deep_free(&m, dest);
+  c_orm_deep_copy(&m, &src, &src);
+  if (c_orm_deep_copy(&m, &dest, &src) == C_ORM_OK) {
+    c_orm_deep_free(&m, &dest);
   }
-  c_orm_deep_copy(NULL, src, src);
-  c_orm_deep_copy(&m, NULL, src);
-  c_orm_deep_copy(&m, dest, NULL);
+  c_orm_deep_copy(NULL, &src, &src);
+  c_orm_deep_copy(&m, NULL, &src);
+  c_orm_deep_copy(&m, &dest, NULL);
 }
 /**
  * @brief Unit test for test_c_orm_insert_async.
@@ -6387,11 +6454,8 @@ TEST test_api_reflection_hooks_and_n_plus_one(void) {
         g_deep_fail_oom = step;
         g_deep_alloc_cnt = 0;
         c_orm_resolve_n_plus_one(sdb, &parr, &pmeta, 1);
-        if (parents[0].primary_child.data) {
-          c_orm_free_columns(&cmeta, parents[0].primary_child.data);
-          c_orm_system_free(parents[0].primary_child.data);
-          parents[0].primary_child.data = NULL;
-        }
+        c_orm_free_relations(&pmeta, &parents[0]);
+        c_orm_free_relations(&pmeta, &parents[1]);
       }
       g_deep_fail_oom = -1;
       for (step = 0; step < 6; ++step) {
@@ -6463,6 +6527,346 @@ TEST test_api_reflection_hooks_and_n_plus_one(void) {
         c_orm_free_relations(&pmeta, &parents[1]);
         c_orm_update_partial(sdb, &pmeta, &parents[0], pfields, 1);
         sdb->driver_name = saved_drv;
+      }
+    }
+
+    /* Extra cleanup & reflection coverage: nullable POINT/POLYGON NULL
+     * hydration/bind/get/set, bad DECIMAL string set, identity_map JOIN nested
+     * cache hit, finalize_cached error on find_by_id_decimal &
+     * find_all_paginated, UUID crypto fail, iterator batch cleanup, and
+     * load_relation_ext replacing existing struct */
+    {
+      /** @brief Local row struct exercising nullable spatial and decimal cols.
+       */
+      struct SpatialNullRow {
+        /** @brief Primary key ID. */
+        int32_t id;
+        /** @brief Nullable spatial point. */
+        c_orm_point_t pt;
+        /** @brief Nullable spatial polygon. */
+        c_orm_polygon_t poly;
+        /** @brief Decimal column. */
+        c_orm_decimal_t dec;
+      } srow;
+      /** @brief Local array container for SpatialNullRow pagination test. */
+      struct SpatialNullArr {
+        /** @brief Heap array pointer. */
+        struct SpatialNullRow *data;
+        /** @brief Populated element count. */
+        size_t length;
+        /** @brief Allocated element capacity. */
+        size_t capacity;
+      };
+      c_orm_column_meta_t scols[4];
+      c_orm_table_meta_t smeta;
+      cdd_c_variant_t svar;
+      char bad_dec_lit[] = "NOT_A_DEC";
+
+      memset(scols, 0, sizeof(scols));
+      memset(&smeta, 0, sizeof(smeta));
+      scols[0].name = "id";
+      scols[0].type = C_ORM_TYPE_INT32;
+      scols[0].offset = offsetof(struct SpatialNullRow, id);
+      scols[0].is_pk = true;
+      scols[1].name = "pt";
+      scols[1].type = C_ORM_TYPE_POINT;
+      scols[1].offset = offsetof(struct SpatialNullRow, pt);
+      scols[1].is_nullable = true;
+      scols[2].name = "poly";
+      scols[2].type = C_ORM_TYPE_POLYGON;
+      scols[2].offset = offsetof(struct SpatialNullRow, poly);
+      scols[2].is_nullable = true;
+      scols[3].name = "dec";
+      scols[3].type = C_ORM_TYPE_DECIMAL;
+      scols[3].offset = offsetof(struct SpatialNullRow, dec);
+      smeta.name = "sp_null_tbl";
+      smeta.columns = scols;
+      smeta.num_columns = 4;
+      smeta.struct_size = sizeof(srow);
+      smeta.query_select_all = "SELECT id, pt, poly, dec FROM sp_null_tbl";
+      smeta.query_select_by_pk =
+          "SELECT id, pt, poly, dec FROM sp_null_tbl WHERE id = ?";
+      smeta.query_insert =
+          "INSERT INTO sp_null_tbl (id, pt, poly, dec) VALUES (?, ?, ?, ?)";
+
+      ASSERT_EQ(C_ORM_OK,
+                c_orm_execute_raw(sdb, "CREATE TABLE sp_null_tbl (id INT "
+                                       "PRIMARY KEY, pt BLOB, poly BLOB, dec "
+                                       "TEXT);"));
+      ASSERT_EQ(C_ORM_OK,
+                c_orm_execute_raw(
+                    sdb, "INSERT INTO sp_null_tbl VALUES (1, NULL, NULL, "
+                         "'1.25');"));
+      ASSERT_EQ(C_ORM_OK,
+                c_orm_execute_raw(
+                    sdb, "INSERT INTO sp_null_tbl VALUES (2, NULL, NULL, "
+                         "'2.50');"));
+      memset(&srow, 0, sizeof(srow));
+      ASSERT_EQ(C_ORM_OK, c_orm_find_by_id_int32(sdb, &smeta, 1, &srow));
+      ASSERT_EQ(C_ORM_OK, c_orm_default_malloc(sizeof(c_orm_point_t),
+                                               (void **)&srow.poly.points));
+      srow.poly.num_points = 1;
+      ASSERT_EQ(C_ORM_OK, c_orm_find_by_id_int32(sdb, &smeta, 1, &srow));
+      ASSERT_EQ(NULL, srow.poly.points);
+
+      srow.id = 3;
+      ASSERT_EQ(C_ORM_OK, c_orm_insert(sdb, &smeta, &srow));
+      ASSERT_EQ(C_ORM_OK, c_orm_get_field_value(&smeta, &srow, "pt", &svar));
+      cdd_c_variant_free(&svar);
+      ASSERT_EQ(C_ORM_OK, c_orm_get_field_value(&smeta, &srow, "poly", &svar));
+      cdd_c_variant_free(&svar);
+      svar.type = CDD_C_VARIANT_TYPE_NULL;
+      ASSERT_EQ(C_ORM_OK, c_orm_set_field_value(&smeta, &srow, "pt", &svar));
+      ASSERT_EQ(C_ORM_OK, c_orm_set_field_value(&smeta, &srow, "poly", &svar));
+      svar.type = CDD_C_VARIANT_TYPE_STRING;
+      svar.value.s_val = bad_dec_lit;
+      ASSERT_NEQ(C_ORM_OK, c_orm_set_field_value(&smeta, &srow, "dec", &svar));
+
+      /* find_by_id_decimal & find_all_paginated when finalize_cached fails */
+      {
+        c_orm_decimal_t dpk;
+        struct SpatialNullArr sarr;
+        c_orm_column_meta_t dcols[1];
+        c_orm_table_meta_t dmeta;
+        memset(dcols, 0, sizeof(dcols));
+        memset(&dmeta, 0, sizeof(dmeta));
+        dcols[0].name = "id";
+        dcols[0].type = C_ORM_TYPE_INT32;
+        dcols[0].offset = offsetof(struct SpatialNullRow, id);
+        dcols[0].is_pk = true;
+        dmeta.name = "sp_null_tbl";
+        dmeta.columns = dcols;
+        dmeta.num_columns = 1;
+        dmeta.struct_size = sizeof(srow);
+        dmeta.query_select_all = "SELECT id FROM sp_null_tbl";
+        dmeta.query_select_by_pk = "SELECT id FROM sp_null_tbl WHERE dec = ?";
+        ASSERT_EQ(C_ORM_OK, c_orm_decimal_from_str("1.25", &dpk));
+        g_mock_finalize_fail = 1;
+        g_step_count = 0;
+        g_step_max = 1;
+        memset(&srow, 0, sizeof(srow));
+        ASSERT_NEQ(C_ORM_OK,
+                   c_orm_find_by_id_decimal(&g_db, &dmeta, &dpk, &srow));
+        g_step_count = 0;
+        g_step_max = 1;
+        memset(&sarr, 0, sizeof(sarr));
+        ASSERT_NEQ(C_ORM_OK,
+                   c_orm_find_all_paginated(&g_db, &dmeta, &sarr, 5, 0));
+        ASSERT_EQ(NULL, sarr.data);
+        g_mock_finalize_fail = 0;
+      }
+
+#if defined(C_ORM_TEST_ALLOCATOR) && !defined(_WIN32) && !defined(_WIN64)
+      /* api_calc_try_alloc_uuid when c_orm_uuid_v4 fails */
+      {
+        /** @brief Local string-PK row struct for UUID failure testing. */
+        struct UuidFailRow {
+          /** @brief Nullable UUID primary key string. */
+          char *id;
+        } urow;
+        c_orm_column_meta_t ucol;
+        c_orm_table_meta_t umeta;
+        memset(&urow, 0, sizeof(urow));
+        memset(&ucol, 0, sizeof(ucol));
+        memset(&umeta, 0, sizeof(umeta));
+        ucol.name = "id";
+        ucol.type = C_ORM_TYPE_STRING;
+        ucol.is_pk = true;
+        umeta.name = "u_tbl";
+        umeta.columns = &ucol;
+        umeta.num_columns = 1;
+        umeta.struct_size = sizeof(urow);
+        umeta.query_insert = "INSERT INTO sp_null_tbl (dec) VALUES (?)";
+        c_orm_mock_urandom_path = "/dev/null";
+        ASSERT_EQ(C_ORM_OK, c_orm_insert(sdb, &umeta, &urow));
+        c_orm_mock_urandom_path = NULL;
+        ASSERT_EQ(NULL, urow.id);
+      }
+#endif
+
+      /* Iterator batch partial rollback when 2nd row step fails */
+      {
+        struct c_orm_iterator *it = NULL;
+        struct SpatialNullRow ibatch[2];
+        size_t nf = 0;
+        c_orm_column_meta_t icol;
+        c_orm_table_meta_t imeta;
+        memset(&icol, 0, sizeof(icol));
+        memset(&imeta, 0, sizeof(imeta));
+        icol.name = "id";
+        icol.type = C_ORM_TYPE_INT32;
+        icol.offset = offsetof(struct SpatialNullRow, id);
+        icol.is_pk = true;
+        imeta.name = "sp_null_tbl";
+        imeta.columns = &icol;
+        imeta.num_columns = 1;
+        imeta.struct_size = sizeof(struct SpatialNullRow);
+        imeta.query_select_all = "SELECT id FROM sp_null_tbl";
+        g_step_count = 0;
+        g_step_max = 2;
+        ASSERT_EQ(C_ORM_OK, c_orm_find_batch_init(&g_db, &imeta, NULL, 2, &it));
+        g_mock_step_fail_countdown = 1;
+        memset(ibatch, 0, sizeof(ibatch));
+        ASSERT_NEQ(C_ORM_OK, c_orm_iterator_next(it, ibatch, &nf));
+        g_mock_step_fail_countdown = -1;
+        ASSERT_EQ(C_ORM_OK, c_orm_iterator_close(it));
+      }
+
+      /* JOIN nested hydration identity_map cache hit (1041:b0) &
+       * c_orm_load_relation_ext replacing existing old_struct (9410 & 9422) */
+      {
+        /** @brief Local joined child struct for identity-map deduplication. */
+        struct JChild {
+          /** @brief Primary key ID. */
+          int32_t id;
+          /** @brief Child title string. */
+          char *title;
+        };
+        /** @brief Local parent struct referencing JChild. */
+        struct JParent {
+          /** @brief Primary key ID. */
+          int32_t id;
+          /** @brief Foreign key ID to JChild. */
+          int32_t cid;
+          /** @brief Hydrated child pointer. */
+          struct JChild *child;
+          /** @brief Lazy load tracking context. */
+          c_orm_lazy_load_context_t ctx;
+        } jp1, jp2;
+        /** @brief Local array container for JParent relation tests. */
+        struct JParentArr {
+          /** @brief Heap array pointer. */
+          struct JParent *data;
+          /** @brief Populated element count. */
+          size_t length;
+          /** @brief Allocated element capacity. */
+          size_t capacity;
+        };
+        c_orm_column_meta_t jccols[2];
+        c_orm_column_meta_t jpcols[2];
+        c_orm_relation_meta_t jrel;
+        c_orm_table_meta_t jcmeta;
+        c_orm_table_meta_t jpmeta;
+        c_orm_identity_map_t jmap;
+        c_orm_query_t *jq = NULL;
+        int hr = 0;
+        struct JChild *shared_child = NULL;
+
+        memset(jccols, 0, sizeof(jccols));
+        memset(jpcols, 0, sizeof(jpcols));
+        memset(&jrel, 0, sizeof(jrel));
+        memset(&jcmeta, 0, sizeof(jcmeta));
+        memset(&jpmeta, 0, sizeof(jpmeta));
+
+        jccols[0].name = "id";
+        jccols[0].type = C_ORM_TYPE_INT32;
+        jccols[0].offset = offsetof(struct JChild, id);
+        jccols[0].is_pk = true;
+        jccols[1].name = "title";
+        jccols[1].type = C_ORM_TYPE_STRING;
+        jccols[1].offset = offsetof(struct JChild, title);
+        jcmeta.name = "jchild";
+        jcmeta.columns = jccols;
+        jcmeta.num_columns = 2;
+        jcmeta.struct_size = sizeof(struct JChild);
+
+        jpcols[0].name = "id";
+        jpcols[0].type = C_ORM_TYPE_INT32;
+        jpcols[0].offset = offsetof(struct JParent, id);
+        jpcols[0].is_pk = true;
+        jpcols[1].name = "cid";
+        jpcols[1].type = C_ORM_TYPE_INT32;
+        jpcols[1].offset = offsetof(struct JParent, cid);
+
+        jrel.field_name = "child";
+        jrel.type = C_ORM_RELATION_BELONGS_TO;
+        jrel.target_table = "jchild";
+        jrel.foreign_key = "id";
+        jrel.local_key = "cid";
+        jrel.data_offset = offsetof(struct JParent, child);
+        jrel.lazy_ctx_offset = offsetof(struct JParent, ctx);
+        jrel.target_meta = &jcmeta;
+
+        jpmeta.name = "jparent";
+        jpmeta.columns = jpcols;
+        jpmeta.num_columns = 2;
+        jpmeta.struct_size = sizeof(struct JParent);
+        jpmeta.query_select_all = "SELECT id, cid FROM jparent";
+        jpmeta.relations = &jrel;
+        jpmeta.num_relations = 1;
+
+        ASSERT_EQ(C_ORM_OK,
+                  c_orm_execute_raw(
+                      sdb, "CREATE TABLE jchild (id INT PRIMARY KEY, title "
+                           "TEXT);"));
+        ASSERT_EQ(C_ORM_OK,
+                  c_orm_execute_raw(
+                      sdb, "CREATE TABLE jparent (id INT PRIMARY KEY, cid "
+                           "INT);"));
+        {
+          struct JParentArr empty_jarr;
+          const char *jpaths[1] = {"child"};
+          memset(&empty_jarr, 0, sizeof(empty_jarr));
+          ASSERT_EQ(C_ORM_OK, c_orm_find_all_with_relations(
+                                  sdb, &jpmeta, jpaths, 1, &empty_jarr));
+          ASSERT_EQ(0U, empty_jarr.length);
+        }
+        ASSERT_EQ(C_ORM_OK,
+                  c_orm_execute_raw(
+                      sdb, "INSERT INTO jchild VALUES (10, 'shared');"));
+        ASSERT_EQ(C_ORM_OK, c_orm_execute_raw(
+                                sdb, "INSERT INTO jparent VALUES (1, 10);"));
+        ASSERT_EQ(C_ORM_OK, c_orm_execute_raw(
+                                sdb, "INSERT INTO jparent VALUES (2, 10);"));
+        {
+          struct JParentArr err_jarr;
+          const char *bad_jpaths[1] = {"nonexistent"};
+          memset(&err_jarr, 0, sizeof(err_jarr));
+          ASSERT_EQ(C_ORM_ERROR_NOT_FOUND,
+                    c_orm_find_all_with_relations(sdb, &jpmeta, bad_jpaths, 1,
+                                                  &err_jarr));
+          ASSERT_EQ(NULL, err_jarr.data);
+        }
+
+        ASSERT_EQ(C_ORM_OK, c_orm_identity_map_init(&jmap));
+        sdb->identity_map = &jmap;
+        ASSERT_EQ(
+            C_ORM_OK,
+            sdb->vtable->prepare(
+                sdb,
+                "SELECT p.id, p.cid, c.id AS child_id, c.title AS child_title "
+                "FROM jparent p JOIN jchild c ON p.cid = c.id ORDER BY p.id",
+                &jq));
+        memset(&jp1, 0, sizeof(jp1));
+        memset(&jp2, 0, sizeof(jp2));
+        ASSERT_EQ(C_ORM_OK, sdb->vtable->step(jq, &hr));
+        ASSERT_EQ(C_ORM_OK, c_orm_hydrate_row(sdb, jq, &jpmeta, &jp1));
+        ASSERT_EQ(C_ORM_OK, sdb->vtable->step(jq, &hr));
+        ASSERT_EQ(C_ORM_OK, c_orm_hydrate_row(sdb, jq, &jpmeta, &jp2));
+        ASSERT_EQ(C_ORM_OK, sdb->vtable->finalize(jq));
+        ASSERT(jp1.child != NULL);
+        ASSERT(jp1.child == jp2.child);
+        shared_child = jp1.child;
+        sdb->identity_map = NULL;
+        ASSERT_EQ(C_ORM_OK, c_orm_identity_map_free(&jmap));
+        c_orm_free_columns(&jcmeta, shared_child);
+        c_orm_system_free(shared_child);
+
+        /* c_orm_load_relation_ext twice: found->found (9422) & found->missing
+         * (9410) */
+        memset(&jp1, 0, sizeof(jp1));
+        jp1.id = 1;
+        jp1.cid = 10;
+        ASSERT_EQ(C_ORM_OK,
+                  c_orm_load_relation_ext(sdb, &jp1, &jpmeta, 0, 0, 0));
+        ASSERT(jp1.child != NULL);
+        ASSERT_EQ(C_ORM_OK,
+                  c_orm_load_relation_ext(sdb, &jp1, &jpmeta, 0, 1, 0));
+        ASSERT(jp1.child != NULL);
+        jp1.cid = 999;
+        ASSERT_EQ(C_ORM_OK,
+                  c_orm_load_relation_ext(sdb, &jp1, &jpmeta, 0, 1, 0));
+        ASSERT_EQ(NULL, jp1.child);
       }
     }
 

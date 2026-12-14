@@ -13,6 +13,7 @@
 #endif
 
 #include "c_orm_api.h"
+#include "c_orm_fs.h"
 #include "c_orm_sqlite.h"
 /* clang-format on */
 
@@ -175,11 +176,11 @@ int main(void) {
   _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
 #endif
 
-  remove("blog_err_example.db");
+  failed |= (c_orm_fs_remove("blog_err_example.db", NULL) != C_ORM_OK);
   failed |= (run_blog_example("blog_err_example.db") != C_ORM_OK);
   /* Second run against existing blog_posts table exercises ops error path */
   failed |= (run_blog_example("blog_err_example.db") == C_ORM_OK);
-  remove("blog_err_example.db");
+  failed |= (c_orm_fs_remove("blog_err_example.db", NULL) != C_ORM_OK);
 
   failed |= (run_blog_example(":memory:") != C_ORM_OK);
   failed |= (run_blog_example(NULL) == C_ORM_OK);

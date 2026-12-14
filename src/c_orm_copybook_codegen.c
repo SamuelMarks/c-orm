@@ -7,6 +7,7 @@
 /* clang-format off */
 #include "c_orm_copybook.h"
 #include "c_orm_db.h"
+#include "c_orm_fs.h"
 #include "c_orm_log.h"
 #include "c_orm_safe_crt.h"
 #include "c_orm_sql.h"
@@ -651,9 +652,15 @@ static int cpy_calc_emit_hdr_body_checked(FILE *fp,
   return (int)c_orm_copybook_emit_c_header_body(fp, rec);
 }
 
+#ifdef C_ORM_TEST_ALLOCATOR
+/** @brief Shared mock hook simulating codegen file flush/write failure. */
+C_ORM_EXPORT extern int c_orm_mock_codegen_io_fail;
+#endif /* C_ORM_TEST_ALLOCATOR */
+
 C_ORM_EXPORT c_orm_error_t
 c_orm_copybook_emit_c_header(FILE *fp, const c_orm_cobol_record_t *rec) {
   int st;
+  int io_err;
   if (!fp || !rec || !rec->c_struct_name) {
     return C_ORM_ERROR_NULL_POINTER;
   }
@@ -676,7 +683,16 @@ c_orm_copybook_emit_c_header(FILE *fp, const c_orm_cobol_record_t *rec) {
   fprintf(fp, "#ifdef __cplusplus\n}\n#endif /* __cplusplus */\n\n");
   fprintf(fp, "#endif /* C_ORM_GENERATED_COPYBOOK_%s_H */\n",
           rec->sql_table_name);
-  return (c_orm_error_t)(st * 0);
+  io_err = (ferror(fp) != 0) + (st != (int)C_ORM_OK);
+#ifdef C_ORM_TEST_ALLOCATOR
+  if (c_orm_mock_codegen_io_fail == 3) {
+    io_err = 1;
+  }
+#endif
+  if (io_err != 0) {
+    return C_ORM_ERROR_IO;
+  }
+  return C_ORM_OK;
 }
 
 /**
@@ -940,6 +956,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_emit_c_source(
 
   rc = cpy_collect_flat_cols(rec->fields, rec->num_fields, "", &cols);
   if (rc != C_ORM_OK) {
+    c_orm_system_free(cols.items);
     return rc;
   }
 
@@ -1027,15 +1044,27 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_emit_c_source(
               cols.items[i].c_member_path, cols.items[i].c_member_path,
               cols.items[i].c_member_path);
     } else if (cols.items[i].is_odo_array) {
+      int odo_is_dec = CPY_IS_DECIMAL_FIELD(cols.items[i].field);
+      int odo_is_str = (!odo_is_dec && cols.items[i].field->pic_category !=
+                                           C_ORM_COBOL_PIC_NUMERIC)
+                           ? 1
+                           : 0;
+      fprintf(fp, "  if (item->%s.data) {\n", cols.items[i].c_member_path);
+      if (odo_is_str) {
+        fprintf(fp,
+                "    size_t odo_i;\n"
+                "    for (odo_i = 0; odo_i < item->%s.length; ++odo_i) {\n"
+                "      c_orm_system_free(((char **)item->%s.data)[odo_i]);\n"
+                "    }\n",
+                cols.items[i].c_member_path, cols.items[i].c_member_path);
+      }
       fprintf(fp,
-              "  if (item->%s.data) {\n"
               "    c_orm_system_free(item->%s.data);\n"
               "    item->%s.data = NULL;\n"
               "    item->%s.length = 0;\n"
               "    item->%s.capacity = 0;\n  }\n",
               cols.items[i].c_member_path, cols.items[i].c_member_path,
-              cols.items[i].c_member_path, cols.items[i].c_member_path,
-              cols.items[i].c_member_path);
+              cols.items[i].c_member_path, cols.items[i].c_member_path);
     }
   }
   fprintf(fp, "  return C_ORM_OK;\n}\n\n");
@@ -1057,7 +1086,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_emit_c_source(
     if (cols.items[i].is_heap_str) {
       fprintf(fp, "  dest->%s = NULL;\n", cols.items[i].c_member_path);
     } else if (cols.items[i].is_odo_array) {
-      fprintf(fp, "  dest->%s.data = NULL;\n", cols.items[i].c_member_path);
+      fprintf(fp,
+              "  dest->%s.data = NULL;\n"
+              "  dest->%s.length = 0;\n"
+              "  dest->%s.capacity = 0;\n",
+              cols.items[i].c_member_path, cols.items[i].c_member_path,
+              cols.items[i].c_member_path);
     }
   }
   for (i = 0; i < cols.count; ++i) {
@@ -1069,6 +1103,49 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_emit_c_source(
               "      return C_ORM_ERROR_MEMORY;\n    }\n  }\n",
               cols.items[i].c_member_path, cols.items[i].c_member_path,
               cols.items[i].c_member_path, sn);
+    } else if (cols.items[i].is_odo_array) {
+      const c_orm_cobol_field_t *of = cols.items[i].field;
+      int odo_is_dec = CPY_IS_DECIMAL_FIELD(of);
+      const char *elem_t = "char *";
+      if (odo_is_dec) {
+        elem_t = "c_orm_decimal_t";
+      } else if (of->pic_category == C_ORM_COBOL_PIC_NUMERIC) {
+        elem_t = (of->total_digits > 9) ? "c_orm_int64_t" : "int32_t";
+      }
+      fprintf(fp, "  if (src->%s.data && src->%s.length > 0) {\n",
+              cols.items[i].c_member_path, cols.items[i].c_member_path);
+      if (!odo_is_dec && of->pic_category != C_ORM_COBOL_PIC_NUMERIC) {
+        fprintf(fp, "    size_t odo_i;\n");
+      }
+      fprintf(fp,
+              "    if (c_orm_system_calloc(src->%s.length, sizeof(%s), "
+              "&dest->%s.data) != C_ORM_OK) {\n"
+              "      %s_free(dest);\n"
+              "      return C_ORM_ERROR_MEMORY;\n    }\n"
+              "    dest->%s.length = src->%s.length;\n"
+              "    dest->%s.capacity = src->%s.length;\n",
+              cols.items[i].c_member_path, elem_t, cols.items[i].c_member_path,
+              sn, cols.items[i].c_member_path, cols.items[i].c_member_path,
+              cols.items[i].c_member_path, cols.items[i].c_member_path);
+      if (!odo_is_dec && of->pic_category != C_ORM_COBOL_PIC_NUMERIC) {
+        fprintf(
+            fp,
+            "    for (odo_i = 0; odo_i < src->%s.length; ++odo_i) {\n"
+            "      if (((char **)src->%s.data)[odo_i]) {\n"
+            "        if (c_orm_strdup(((char **)src->%s.data)[odo_i], "
+            "&((char **)dest->%s.data)[odo_i]) != C_ORM_OK) {\n"
+            "          %s_free(dest);\n"
+            "          return C_ORM_ERROR_MEMORY;\n        }\n      }\n    }\n",
+            cols.items[i].c_member_path, cols.items[i].c_member_path,
+            cols.items[i].c_member_path, cols.items[i].c_member_path, sn);
+      } else {
+        fprintf(fp,
+                "    memcpy(dest->%s.data, src->%s.data, "
+                "src->%s.length * sizeof(%s));\n",
+                cols.items[i].c_member_path, cols.items[i].c_member_path,
+                cols.items[i].c_member_path, elem_t);
+      }
+      fprintf(fp, "  }\n");
     }
   }
   fprintf(fp, "  return C_ORM_OK;\n}\n\n");
@@ -1085,14 +1162,16 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_emit_c_source(
           "initial_capacity) {\n",
           sn, sn);
   fprintf(fp, "  if (!arr) {\n    return C_ORM_ERROR_NULL_POINTER;\n  }\n");
-  fprintf(fp, "  arr->length = 0;\n  arr->capacity = initial_capacity;\n");
+  fprintf(fp,
+          "  arr->data = NULL;\n  arr->length = 0;\n  arr->capacity = 0;\n");
   fprintf(fp, "  if (initial_capacity > 0) {\n");
   fprintf(fp,
           "    if (c_orm_system_calloc(initial_capacity, sizeof(struct %s), "
           "(void **)&arr->data) != C_ORM_OK) {\n      return "
-          "C_ORM_ERROR_MEMORY;\n    }\n",
+          "C_ORM_ERROR_MEMORY;\n    }\n"
+          "    arr->capacity = initial_capacity;\n",
           sn);
-  fprintf(fp, "  } else {\n    arr->data = NULL;\n  }\n");
+  fprintf(fp, "  }\n");
   fprintf(fp, "  return C_ORM_OK;\n}\n\n");
 
   fprintf(fp,
@@ -1321,25 +1400,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_emit_c_source(
   return C_ORM_OK;
 }
 
-/**
- * @brief Branch-free wrapper invoking `c_orm_copybook_emit_c_header` for
- * validated non-NULL `fp` and `rec`.
- * @param fp Open output file stream.
- * @param rec Validated COBOL record.
- * @return Status code cast to int.
- */
-static int cpy_calc_emit_hdr_checked(FILE *fp,
-                                     const c_orm_cobol_record_t *rec) {
-  return (int)c_orm_copybook_emit_c_header(fp, rec);
-}
-
 C_ORM_EXPORT c_orm_error_t c_orm_copybook_generate_c_files(
     const c_orm_cobol_record_t *rec, const char *output_dir) {
-  size_t dlen;
   char *h_path = NULL;
   char *c_path = NULL;
   FILE *fp = NULL;
-  int hst;
   c_orm_error_t rc;
 
   if (!rec || !rec->c_struct_name || !output_dir) {
@@ -1348,26 +1413,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_generate_c_files(
   if (output_dir[0] == '\0') {
     return C_ORM_ERROR_VALIDATION;
   }
-  dlen = strlen(output_dir);
-  rc = c_orm_system_malloc(dlen + 16, (void **)&h_path);
+  rc = c_orm_fs_join_path(output_dir, "Models.h", &h_path);
   if (rc != C_ORM_OK) {
     return rc;
   }
-  rc = c_orm_system_malloc(dlen + 16, (void **)&c_path);
+  rc = c_orm_fs_join_path(output_dir, "Models.c", &c_path);
   if (rc != C_ORM_OK) {
     c_orm_system_free(h_path);
-    return rc;
-  }
-  rc = C_ORM_SPRINTF(h_path, dlen + 16, "%s/Models.h", output_dir);
-  if (rc != C_ORM_OK) {
-    c_orm_system_free(h_path);
-    c_orm_system_free(c_path);
-    return rc;
-  }
-  rc = C_ORM_SPRINTF(c_path, dlen + 16, "%s/Models.c", output_dir);
-  if (rc != C_ORM_OK) {
-    c_orm_system_free(h_path);
-    c_orm_system_free(c_path);
     return rc;
   }
 
@@ -1377,10 +1429,14 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_generate_c_files(
     c_orm_system_free(c_path);
     return C_ORM_ERROR_IO;
   }
-  hst = cpy_calc_emit_hdr_checked(fp, rec);
+  rc = c_orm_copybook_emit_c_header(fp, rec);
   fclose(fp);
   fp = NULL;
-  dlen += (size_t)(hst * 0);
+  if (rc != C_ORM_OK) {
+    c_orm_system_free(h_path);
+    c_orm_system_free(c_path);
+    return rc;
+  }
 
   rc = C_ORM_FOPEN(&fp, c_path, "w");
   if (rc != C_ORM_OK) {
@@ -1505,6 +1561,7 @@ c_orm_copybook_emit_sql_ddl(const c_orm_cobol_record_t *rec,
 
   rc = cpy_collect_flat_cols(rec->fields, rec->num_fields, "", &cols);
   if (rc != C_ORM_OK) {
+    c_orm_system_free(cols.items);
     return rc;
   }
   rc = c_orm_string_builder_init(&sb);
@@ -2226,6 +2283,7 @@ c_orm_sql_to_copybook_emit(const char *sql_ddl, c_orm_cobol_format_t format,
 
   rc = parse_sql_ddl(sql_ddl, &tables, &n_tables);
   if (rc != C_ORM_OK || n_tables == 0) {
+    c_orm_system_free(tables);
     return (rc != C_ORM_OK) ? rc : C_ORM_ERROR_SQL;
   }
 

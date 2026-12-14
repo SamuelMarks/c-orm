@@ -647,6 +647,34 @@ TEST test_sql_to_c_edge_cases(void) {
     ASSERT_EQ(C_ORM_OK, rc);
   }
 
+  /* Blob-first table deepcopy needs_rc + array projection free (blob & int) */
+  {
+    struct sql_table_t blob_tbl;
+    struct sql_column_t blob_col;
+    cdd_c_query_projection_t arr_proj;
+    cdd_c_query_projection_field_t arr_fields[2];
+    memset(&blob_tbl, 0, sizeof(blob_tbl));
+    memset(&blob_col, 0, sizeof(blob_col));
+    blob_tbl.name = c_mut_s12;
+    blob_tbl.n_columns = 1;
+    blob_tbl.columns = &blob_col;
+    blob_col.name = c_mut_s13;
+    blob_col.type = SQL_TYPE_BLOB;
+    ASSERT_EQ(C_ORM_OK, sql_to_c_source_emit(fp, &blob_tbl, "blob_tbl.h"));
+
+    memset(&arr_proj, 0, sizeof(arr_proj));
+    memset(arr_fields, 0, sizeof(arr_fields));
+    arr_proj.n_fields = 2;
+    arr_proj.fields = arr_fields;
+    arr_fields[0].name = c_mut_s17;
+    arr_fields[0].type = SQL_TYPE_BLOB;
+    arr_fields[0].is_array = 1;
+    arr_fields[1].name = c_mut_s18;
+    arr_fields[1].type = SQL_TYPE_INT;
+    arr_fields[1].is_array = 1;
+    ASSERT_EQ(C_ORM_OK, sql_to_c_projection_free_emit(fp, &arr_proj, "ArrP"));
+  }
+
   /* Target table name emit */
   {
     cdd_c_query_projection_t table_proj;

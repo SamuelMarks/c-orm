@@ -67,15 +67,20 @@ C_ORM_EXPORT c_orm_error_t c_orm_default_free(void *ptr) {
 C_ORM_EXPORT c_orm_error_t c_orm_default_realloc(void *ptr, size_t size,
                                                  void **out_ptr) {
   void *p;
+  void *fallback;
+  void *pair[2];
   if (!out_ptr) {
     return C_ORM_ERROR_MEMORY;
   }
+  fallback = (*out_ptr == ptr) ? ptr : NULL;
   if (size > (((size_t)-1) >> 1)) {
-    *out_ptr = NULL;
+    *out_ptr = fallback;
     return C_ORM_ERROR_MEMORY;
   }
   p = realloc(ptr, size == 0 ? 1 : size);
-  *out_ptr = p;
+  pair[0] = fallback;
+  pair[1] = p;
+  *out_ptr = pair[p != NULL];
   return p ? C_ORM_OK : C_ORM_ERROR_MEMORY;
 }
 
@@ -204,22 +209,29 @@ C_ORM_EXPORT c_orm_error_t c_orm_system_calloc(size_t nmemb, size_t size,
  */
 C_ORM_EXPORT c_orm_error_t c_orm_system_realloc(void *ptr, size_t size,
                                                 void **out_ptr) {
+  void *new_ptr = NULL;
   c_orm_error_t rc;
   if (!out_ptr) {
     return C_ORM_ERROR_MEMORY;
   }
-  *out_ptr = NULL;
 #ifdef C_ORM_TEST_ALLOCATOR
-  rc = c_orm_realloc(ptr, size, out_ptr);
+  rc = c_orm_realloc(ptr, size, &new_ptr);
 #else
-  rc = c_orm_default_realloc(ptr, size, out_ptr);
+  rc = c_orm_default_realloc(ptr, size, &new_ptr);
 #endif
   if (rc != C_ORM_OK) {
+    if (*out_ptr != ptr) {
+      *out_ptr = NULL;
+    }
     return rc;
   }
-  if (!*out_ptr) {
+  if (!new_ptr) {
+    if (*out_ptr != ptr) {
+      *out_ptr = NULL;
+    }
     return C_ORM_ERROR_MEMORY;
   }
+  *out_ptr = new_ptr;
   return C_ORM_OK;
 }
 

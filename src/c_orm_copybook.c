@@ -7,6 +7,7 @@
 /* clang-format off */
 #include "c_orm_copybook.h"
 #include "c_orm_db.h"
+#include "c_orm_fs.h"
 #include "c_orm_log.h"
 #include "c_orm_safe_crt.h"
 #include "c_orm_sql.h"
@@ -902,8 +903,7 @@ static c_orm_error_t cpy_extract_exec_sql(const char *src,
         if (pos + 1 < len && src[pos + 1] == quote) {
           rc = cpy_sb_append_n(sb, src + pos, 2);
           if (rc != C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rc;
+            goto sb_fail;
           }
           pos += 2;
           continue;
@@ -912,8 +912,7 @@ static c_orm_error_t cpy_extract_exec_sql(const char *src,
       }
       rc = cpy_sb_append_n(sb, src + pos, 1);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto sb_fail;
       }
       pos++;
       continue;
@@ -922,8 +921,7 @@ static c_orm_error_t cpy_extract_exec_sql(const char *src,
       quote = c;
       rc = cpy_sb_append_n(sb, src + pos, 1);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto sb_fail;
       }
       pos++;
       continue;
@@ -1008,8 +1006,7 @@ static c_orm_error_t cpy_extract_exec_sql(const char *src,
                   }
                   rc = c_orm_system_malloc(sl + 1, (void **)out_schema);
                   if (rc != C_ORM_OK) {
-                    c_orm_string_builder_free(sb);
-                    return rc;
+                    goto sb_fail;
                   }
                   memcpy(*out_schema, t_ptr + so, sl);
                   (*out_schema)[sl] = '\0';
@@ -1023,10 +1020,7 @@ static c_orm_error_t cpy_extract_exec_sql(const char *src,
 
                 rc = c_orm_string_builder_init(&ddl_sb);
                 if (rc != C_ORM_OK) {
-                  c_orm_system_free(*out_schema);
-                  *out_schema = NULL;
-                  c_orm_string_builder_free(sb);
-                  return rc;
+                  goto sb_fail;
                 }
                 rc = c_orm_string_builder_append(ddl_sb, "CREATE TABLE ");
                 if (rc != C_ORM_OK) {
@@ -1064,9 +1058,15 @@ static c_orm_error_t cpy_extract_exec_sql(const char *src,
                   goto sb_fail;
                 }
                 if (n_tbls > 0) {
+                  size_t ti;
+                  for (ti = 1; ti < n_tbls; ++ti) {
+                    sql_table_free(&parsed_tbls[ti]);
+                  }
                   *out_sql_tbl = parsed_tbls;
                 } else {
                   c_orm_system_free(parsed_tbls);
+                  c_orm_system_free(*out_schema);
+                  *out_schema = NULL;
                 }
                 c_orm_string_builder_free(ddl_sb);
               }
@@ -2164,6 +2164,10 @@ static c_orm_error_t cpy_parse_field_entry(const cpy_tok_vec_t *vec,
     }
     if (strcmp(t->text, "OCCURS") == 0) {
       size_t first_n = 0;
+      if (out_field->has_occurs) {
+        cpy_field_contents_free(out_field);
+        return C_ORM_ERROR_COPYBOOK_SYNTAX;
+      }
       pos++;
       if (!cpy_calc_tok_is_any_word(vec, pos)) {
         cpy_field_contents_free(out_field);
@@ -2987,9 +2991,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_parse_string(
   if (sql_tbl) {
     primary->has_exec_sql_declare = 1;
     primary->sql_schema_name = sql_schema;
-    sql_schema = NULL;
     return cpy_bind_sql_metadata(primary, sql_tbl);
   }
+  c_orm_system_free(sql_schema);
   return C_ORM_OK;
 
 cleanup:
@@ -3007,11 +3011,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_parse_file(
     const char *file_path, c_orm_cobol_format_t format,
     const c_orm_cobol_replace_pair_t *replacements, size_t num_replacements,
     c_orm_cobol_record_t **out_record) {
-  FILE *fp = NULL;
-  c_orm_string_builder_t *sb = NULL;
-  const char *src_str = NULL;
-  char chunk[512];
-  size_t nread;
+  char *src_buf = NULL;
   c_orm_error_t rc;
 
   if (!file_path || !out_record) {
@@ -3019,35 +3019,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_parse_file(
   }
   *out_record = NULL;
 
-  rc = C_ORM_FOPEN(&fp, file_path, "rb");
+  rc = c_orm_fs_read_file_text(file_path, &src_buf, NULL);
   if (rc != C_ORM_OK) {
-    return C_ORM_ERROR_IO;
+    return (rc == C_ORM_ERROR_MEMORY) ? C_ORM_ERROR_MEMORY : C_ORM_ERROR_IO;
   }
-  rc = c_orm_string_builder_init(&sb);
-  if (rc != C_ORM_OK) {
-    fclose(fp);
-    return rc;
-  }
-  while ((nread = fread(chunk, 1, sizeof(chunk), fp)) > 0) {
-    rc = cpy_sb_append_n(sb, chunk, nread);
-    if (rc != C_ORM_OK) {
-      fclose(fp);
-      c_orm_string_builder_free(sb);
-      return rc;
-    }
-  }
-  fclose(fp);
-  rc = c_orm_string_builder_get(sb, &src_str);
-  if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
-  }
-  rc = c_orm_copybook_parse_string(src_str, format, replacements,
+  rc = c_orm_copybook_parse_string(src_buf, format, replacements,
                                    num_replacements, out_record);
-  if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
-  }
-  c_orm_string_builder_free(sb);
-  return C_ORM_OK;
+  c_orm_system_free(src_buf);
+  return rc;
 }

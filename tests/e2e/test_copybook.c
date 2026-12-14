@@ -13,6 +13,7 @@
 #include "c_orm_copybook.h"
 #include "c_orm_decimal.h"
 #include "c_orm_ebcdic.h"
+#include "c_orm_fs.h"
 #include "c_orm_inline_macros.h"
 #include "c_orm_safe_crt.h"
 #include "c_orm_sql.h"
@@ -26,16 +27,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(_WIN32) || defined(_WIN64)
-#include <direct.h>
-#define CPY_MKDIR(d) _mkdir(d)
-#define CPY_RMDIR(d) _rmdir(d)
-#else
-#include <sys/stat.h>
-#include <unistd.h>
-#define CPY_MKDIR(d) mkdir(d, 0755)
-#define CPY_RMDIR(d) rmdir(d)
-#endif
 #ifdef C_ORM_CLI_EXECUTABLE
 #define CPY_CLI_BIN C_ORM_CLI_EXECUTABLE
 #elif defined(_WIN32)
@@ -912,11 +903,10 @@ TEST test_copybook_bidirectional_codegen_and_cli(void) {
   rc = c_orm_codegen_generate("test_tmp_out.cpy", "test_cpy_out");
   ASSERT_EQ_FMT(C_ORM_OK, rc, "%d");
 
-  remove("test_tmp_ledger.cpy");
-  remove("test_tmp_out.sql");
-  remove("test_tmp_out.cpy");
-  remove("test_cpy_out/Models.h");
-  remove("test_cpy_out/Models.c");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_tmp_ledger.cpy", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_tmp_out.sql", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_tmp_out.cpy", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_cpy_out", NULL));
 
   c_orm_system_free(gen_h);
   c_orm_system_free(gen_c);
@@ -1708,7 +1698,7 @@ TEST test_copybook_parser_exhaustive_and_oom(void) {
                                        C_ORM_COBOL_FORMAT_AUTO, NULL, 0, &rec));
   c_orm_mock_string_builder_get_fail = 0;
 
-  remove("test_cpy_large_tmp.cpy");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_cpy_large_tmp.cpy", NULL));
   PASS();
 }
 
@@ -2216,6 +2206,15 @@ TEST test_copybook_wire_exhaustive_and_oom(void) {
       ASSERT_NEQ((c_orm_error_t)-999, rc);
       c_orm_mock_safe_crt_countdown = -1;
     }
+    ASSERT(dst_s.arr_str.data == NULL);
+    ASSERT_EQ(C_ORM_OK,
+              c_orm_copybook_pack_struct(rec, &meta, &src_s, C_ORM_CP_UTF8, 0,
+                                         raw, sizeof(raw), &raw_len));
+    ASSERT_EQ(C_ORM_OK, c_orm_copybook_unpack_struct(rec, &meta, raw, raw_len,
+                                                     C_ORM_CP_UTF8, 0, &dst_s));
+    /* Re-unpack over populated arr_str to verify inner string cleanup */
+    ASSERT_EQ(C_ORM_OK, c_orm_copybook_unpack_struct(rec, &meta, raw, raw_len,
+                                                     C_ORM_CP_UTF8, 0, &dst_s));
 
     /* Cleanup dst_s heap pointers */
     ASSERT_EQ(C_ORM_OK, c_orm_system_free(dst_s.p_i32));
@@ -3181,6 +3180,7 @@ TEST test_copybook_wire_exhaustive_and_oom(void) {
           ASSERT_EQ(C_ORM_OK, c_orm_system_free(ed.arr_str.data));
         }
         if (rc == C_ORM_OK) {
+          memset(&ed, 0, sizeof(ed));
           break;
         }
         ASSERT_EQ(C_ORM_ERROR_MEMORY, rc);
@@ -3395,7 +3395,7 @@ TEST test_copybook_codegen_and_cli_exhaustive(void) {
     ASSERT_EQ(C_ORM_ERROR_NULL_POINTER,
               c_orm_copybook_emit_c_source(fp, rec, NULL));
     c_orm_fclose(fp);
-    remove("test_cg_null.tmp");
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_cg_null.tmp", NULL));
 
     ASSERT_EQ(C_ORM_ERROR_NULL_POINTER,
               c_orm_copybook_generate_c_files(NULL, "test_cg_dir"));
@@ -3408,19 +3408,11 @@ TEST test_copybook_codegen_and_cli_exhaustive(void) {
 
     /* Models.h opens OK, Models.c is a directory -> C_ORM_ERROR_IO on Models.c!
      */
-    {
-      int d_rc = CPY_MKDIR("test_cg_dir2");
-      ASSERT_NEQ(-999, d_rc);
-      d_rc = CPY_MKDIR("test_cg_dir2/Models.c");
-      ASSERT_NEQ(-999, d_rc);
-      ASSERT_EQ(C_ORM_ERROR_IO,
-                c_orm_copybook_generate_c_files(rec, "test_cg_dir2"));
-      remove("test_cg_dir2/Models.h");
-      d_rc = CPY_RMDIR("test_cg_dir2/Models.c");
-      ASSERT_NEQ(-999, d_rc);
-      d_rc = CPY_RMDIR("test_cg_dir2");
-      ASSERT_NEQ(-999, d_rc);
-    }
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_cg_dir2", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_cg_dir2/Models.c"));
+    ASSERT_EQ(C_ORM_ERROR_IO,
+              c_orm_copybook_generate_c_files(rec, "test_cg_dir2"));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_cg_dir2", NULL));
 
     ASSERT_EQ(C_ORM_ERROR_NULL_POINTER,
               c_orm_copybook_emit_sql_ddl(NULL, C_TO_SQL_DIALECT_DB2, &ddl));
@@ -3454,13 +3446,11 @@ TEST test_copybook_codegen_and_cli_exhaustive(void) {
 
   /* 2. Full C89 codegen + 5-dialect SQL DDL + edge records (77-only, ODO-first,
    * composite-PK) */
-  {
-    int d_rc = CPY_MKDIR("test_cg_out");
-    ASSERT_NEQ(-999, d_rc);
-  }
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_cg_out", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_cg_out"));
   ASSERT_EQ(C_ORM_OK, c_orm_copybook_generate_c_files(rec, "test_cg_out"));
-  remove("test_cg_out/Models.h");
-  remove("test_cg_out/Models.c");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_cg_out/Models.h", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_cg_out/Models.c", NULL));
 
   {
     static const c_to_sql_dialect_t dials[5] = {
@@ -3512,8 +3502,8 @@ TEST test_copybook_codegen_and_cli_exhaustive(void) {
                             C_ORM_COBOL_FORMAT_FREE, NULL, 0, &rpk2));
     ASSERT_EQ(C_ORM_OK, c_orm_copybook_generate_c_files(rpk2, "test_cg_out"));
     ASSERT_EQ(C_ORM_OK, c_orm_copybook_record_free(rpk2));
-    remove("test_cg_out/Models.h");
-    remove("test_cg_out/Models.c");
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_cg_out/Models.h", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_cg_out/Models.c", NULL));
   }
 
   /* 3. meta_to_copybook_emit & sql_to_copybook_emit across ALL types, formats,
@@ -3769,12 +3759,7 @@ TEST test_copybook_codegen_and_cli_exhaustive(void) {
       ASSERT(step < 300);
     }
     ASSERT_EQ(C_ORM_OK, c_orm_reset_allocators());
-    remove("test_cg_out/Models.h");
-    remove("test_cg_out/Models.c");
-    {
-      int os_rc = CPY_RMDIR("test_cg_out");
-      ASSERT_NEQ(-999, os_rc);
-    }
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_cg_out", NULL));
   }
 
   /* 4. Subprocess CLI tests (cpy2c, cpy2sql, sql2cpy, --db db2://, --db
@@ -3787,8 +3772,8 @@ TEST test_copybook_codegen_and_cli_exhaustive(void) {
     ASSERT_EQ(C_ORM_OK,
               cpy_test_write_file("test_sub_in.cpy",
                                   "01 :T:-REC.\n 05 :T:-ID PIC S9(9) COMP.\n"));
-    sys_rc = CPY_MKDIR("test_sub_out");
-    ASSERT_NEQ(-999, sys_rc);
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_sub_out", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_sub_out"));
 
     ASSERT_EQ(C_ORM_OK,
               C_ORM_SPRINTF(cmd, sizeof(cmd),
@@ -3831,13 +3816,10 @@ TEST test_copybook_codegen_and_cli_exhaustive(void) {
     sys_rc = system(cmd);
     ASSERT_NEQ(0, sys_rc);
 
-    remove("test_sub_in.cpy");
-    remove("test_sub_out.sql");
-    remove("test_sub_rt.cpy");
-    remove("test_sub_out/Models.h");
-    remove("test_sub_out/Models.c");
-    sys_rc = CPY_RMDIR("test_sub_out");
-    ASSERT_NEQ(-999, sys_rc);
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_sub_in.cpy", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_sub_out.sql", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_sub_rt.cpy", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_sub_out", NULL));
   }
 #endif
 
@@ -3848,10 +3830,9 @@ TEST test_copybook_codegen_and_cli_exhaustive(void) {
     c_orm_column_meta_t mcol;
     c_orm_table_meta_t mmeta;
     int ap_cd;
-    int os_rc;
 
-    os_rc = CPY_MKDIR("test_cg_out2");
-    ASSERT_NEQ(-999, os_rc);
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_cg_out2", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_cg_out2"));
     for (ap_cd = 0;; ++ap_cd) {
       c_orm_mock_string_builder_append_countdown = ap_cd;
       if (c_orm_copybook_generate_c_files(rec, "test_cg_out2") == C_ORM_OK) {
@@ -3864,10 +3845,7 @@ TEST test_copybook_codegen_and_cli_exhaustive(void) {
     c_orm_mock_string_builder_get_fail = 1;
     ASSERT_NEQ(C_ORM_OK, c_orm_copybook_generate_c_files(rec, "test_cg_out2"));
     c_orm_mock_string_builder_get_fail = 0;
-    remove("test_cg_out2/Models.h");
-    remove("test_cg_out2/Models.c");
-    os_rc = CPY_RMDIR("test_cg_out2");
-    ASSERT_NEQ(-999, os_rc);
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_cg_out2", NULL));
 
     c_orm_mock_string_builder_get_fail = 1;
     ASSERT_NEQ(C_ORM_OK, c_orm_copybook_emit_sql_ddl(rec, C_TO_SQL_DIALECT_DB2,
@@ -3912,6 +3890,50 @@ TEST test_copybook_codegen_and_cli_exhaustive(void) {
       ASSERT(ap_cd < 30);
     }
     ASSERT_EQ(C_ORM_OK, c_orm_copybook_record_free(rbit));
+
+    /* Extra parser & codegen cleanup coverage: multi-table EXEC SQL, duplicate
+     * OCCURS, directory fread error, and numeric/decimal ODO C codegen */
+    {
+      c_orm_cobol_record_t *rmulti = NULL;
+      c_orm_cobol_record_t *rodo = NULL;
+      FILE *odo_fp = NULL;
+      ASSERT_EQ(C_ORM_OK,
+                c_orm_copybook_parse_string(
+                    "EXEC SQL DECLARE T1 TABLE (A INT); CREATE TABLE T2 (B INT)"
+                    " END-EXEC.\n01 T1.\n  05 A PIC 9(4).\n",
+                    C_ORM_COBOL_FORMAT_FREE, NULL, 0, &rmulti));
+      ASSERT_EQ(C_ORM_OK, c_orm_copybook_record_free(rmulti));
+
+      ASSERT_EQ(C_ORM_ERROR_COPYBOOK_SYNTAX,
+                c_orm_copybook_parse_string(
+                    "01 DUP-OCC.\n  05 X PIC X OCCURS 2 OCCURS 3.\n",
+                    C_ORM_COBOL_FORMAT_FREE, NULL, 0, &rmulti));
+
+#if !defined(_WIN32)
+      ASSERT_EQ(C_ORM_ERROR_IO,
+                c_orm_copybook_parse_file(".", C_ORM_COBOL_FORMAT_FREE, NULL, 0,
+                                          &rmulti));
+#endif
+
+      ASSERT_EQ(C_ORM_OK,
+                c_orm_copybook_parse_string(
+                    "01 ODO-NUM-REC.\n"
+                    "  05 N PIC 9(2) COMP.\n"
+                    "  05 A-STR PIC X(4) OCCURS 1 TO 3 DEPENDING ON N.\n"
+                    "  05 A-I32 PIC 9(4) OCCURS 1 TO 3 DEPENDING ON N.\n"
+                    "  05 A-I64 PIC 9(12) OCCURS 1 TO 3 DEPENDING ON N.\n"
+                    "  05 A-DEC PIC 9(5)V99 OCCURS 1 TO 3 DEPENDING ON N.\n"
+                    "  05 A-BIG PIC 9(20) OCCURS 1 TO 3 DEPENDING ON N.\n"
+                    "  05 A-C3 PIC 9(5) COMP-3 OCCURS 1 TO 3 DEPENDING ON N.\n",
+                    C_ORM_COBOL_FORMAT_FREE, NULL, 0, &rodo));
+      ASSERT_EQ(C_ORM_OK, C_ORM_TMPFILE(&odo_fp));
+      ASSERT(odo_fp != NULL);
+      ASSERT_EQ(C_ORM_OK, c_orm_copybook_emit_c_header(odo_fp, rodo));
+      ASSERT_EQ(C_ORM_OK,
+                c_orm_copybook_emit_c_source(odo_fp, rodo, "OdoNumRec.h"));
+      ASSERT_EQ(C_ORM_OK, c_orm_fclose(odo_fp));
+      ASSERT_EQ(C_ORM_OK, c_orm_copybook_record_free(rodo));
+    }
   }
 
   ASSERT_EQ(C_ORM_OK, c_orm_copybook_record_free(rec));

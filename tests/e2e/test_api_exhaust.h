@@ -3384,11 +3384,7 @@ TEST test_api_final_zero_gaps(void) {
       g_fz_mode = step;
       ASSERT_NEQ(C_ORM_OK,
                  c_orm_hydrate_row(&pdb, (c_orm_query_t *)1, &pmeta, &pobj));
-      if (pobj.child) {
-        c_orm_system_free(pobj.child->str);
-        c_orm_system_free(pobj.child->blob.data);
-        c_orm_system_free(pobj.child);
-      }
+      ASSERT(pobj.child == NULL);
     }
     g_fz_mode = 0;
 
@@ -3400,10 +3396,14 @@ TEST test_api_final_zero_gaps(void) {
       hrc = c_orm_hydrate_row(&pdb, (c_orm_query_t *)1, &pmeta, &pobj);
       ASSERT_NEQ((c_orm_error_t)-999, hrc);
       c_orm_mock_safe_crt_countdown = -1;
-      ASSERT(pobj.child != NULL);
-      c_orm_system_free(pobj.child->str);
-      c_orm_system_free(pobj.child->blob.data);
-      c_orm_system_free(pobj.child);
+      if (hrc == C_ORM_OK) {
+        ASSERT(pobj.child != NULL);
+        c_orm_system_free(pobj.child->str);
+        c_orm_system_free(pobj.child->blob.data);
+        c_orm_system_free(pobj.child);
+      } else {
+        ASSERT(pobj.child == NULL);
+      }
     }
 
     /* Identity map cache error on prefix child (L815-816) */
@@ -3414,10 +3414,7 @@ TEST test_api_final_zero_gaps(void) {
     memset(&pobj, 0, sizeof(pobj));
     ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
               c_orm_hydrate_row(&pdb, (c_orm_query_t *)1, &pmeta, &pobj));
-    ASSERT(pobj.child != NULL);
-    c_orm_system_free(pobj.child->str);
-    c_orm_system_free(pobj.child->blob.data);
-    c_orm_system_free(pobj.child);
+    ASSERT(pobj.child == NULL);
     ccols[0].is_pk = true;
     ccols[1].is_pk = false;
     pdb.identity_map = NULL;
@@ -4847,6 +4844,8 @@ TEST test_api_final_zero_gaps(void) {
                     c_orm_system_free(cs[ci].pid);
                   }
                   c_orm_system_free(sp.children.data);
+                  memset(&sp.children, 0, sizeof(sp.children));
+                  sp.ctx.is_loaded = 0;
                 }
               }
               /* bind fail + finalize_cached_fail on resolve_err */

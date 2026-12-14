@@ -1762,6 +1762,12 @@ wire_unpack_fields_rec(const c_orm_cobol_record_t *rec,
               (f->total_digits > 9) ? sizeof(c_orm_int64_t) : sizeof(int32_t);
         }
         if (arr.data) {
+          if (!is_dec && f->pic_category != C_ORM_COBOL_PIC_NUMERIC) {
+            size_t str_i;
+            for (str_i = 0; str_i < arr.length; ++str_i) {
+              c_orm_system_free(((char **)arr.data)[str_i]);
+            }
+          }
           c_orm_system_free(arr.data);
           arr.data = NULL;
         }
@@ -1912,28 +1918,168 @@ wire_unpack_fields_rec(const c_orm_cobol_record_t *rec,
   return C_ORM_OK;
 }
 
+/**
+ * @brief Recursively releases partially unpacked ODO array buffers on a target
+ * C struct when wire unpacking aborts mid-record.
+ * @param fields COBOL field sibling array.
+ * @param count Number of sibling fields.
+ * @param meta Table reflection metadata.
+ * @param out_c_struct Partially unpacked target C struct.
+ * @return C_ORM_OK.
+ */
+static c_orm_error_t
+wire_odo_fields_cleanup_free(const c_orm_cobol_field_t *fields, size_t count,
+                             const c_orm_table_meta_t *meta,
+                             void *out_c_struct) {
+  size_t i;
+  for (i = 0; i < count; ++i) {
+    const c_orm_cobol_field_t *f = &fields[i];
+    if (f->has_occurs && f->num_children == 0) {
+      const c_orm_column_meta_t *arr_col = NULL;
+      if (wire_calc_find_col_meta(meta, f, &arr_col) &&
+          arr_col->type == C_ORM_TYPE_ARRAY) {
+        unsigned char *arr_ptr =
+            (unsigned char *)out_c_struct + arr_col->offset;
+        c_orm_cobol_odo_array_t arr;
+        int is_dec = WIRE_IS_DECIMAL_ELEM(f);
+        memcpy(&arr, arr_ptr, sizeof(arr));
+        if (arr.data) {
+          if (!is_dec && f->pic_category != C_ORM_COBOL_PIC_NUMERIC) {
+            size_t str_i;
+            for (str_i = 0; str_i < arr.length; ++str_i) {
+              c_orm_system_free(((char **)arr.data)[str_i]);
+            }
+          }
+          c_orm_system_free(arr.data);
+        }
+        memset(&arr, 0, sizeof(arr));
+        memcpy(arr_ptr, &arr, sizeof(arr));
+      }
+    } else if (f->num_children > 0) {
+      wire_odo_fields_cleanup_free(f->children, f->num_children, meta,
+                                   out_c_struct);
+    }
+  }
+  return C_ORM_OK;
+}
+
+/**
+ * @brief Classifies a `c_orm_column_meta_t` entry for partial-unpack heap
+ * cleanup (`0` = inline, `1` = `void *` heap pointer, `2` = `c_orm_blob_t`).
+ * @param col Column reflection descriptor.
+ * @return `0`, `1`, or `2`.
+ */
+static int wire_calc_col_cleanup_kind(const c_orm_column_meta_t *col) {
+  static const unsigned char k_kind[24] = {
+      3, /* C_ORM_TYPE_INT32 */
+      3, /* C_ORM_TYPE_INT64 */
+      3, /* C_ORM_TYPE_FLOAT */
+      3, /* C_ORM_TYPE_DOUBLE */
+      3, /* C_ORM_TYPE_BOOL */
+      1, /* C_ORM_TYPE_STRING */
+      2, /* C_ORM_TYPE_BLOB */
+      1, /* C_ORM_TYPE_DATE */
+      1, /* C_ORM_TYPE_TIMESTAMP */
+      1, /* C_ORM_TYPE_JSON */
+      0, /* C_ORM_TYPE_ENUM */
+      0, /* C_ORM_TYPE_SET */
+      0, /* C_ORM_TYPE_ARRAY */
+      0, /* C_ORM_TYPE_POINT */
+      0, /* C_ORM_TYPE_POLYGON */
+      3, /* C_ORM_TYPE_DECIMAL */
+      3, /* C_ORM_TYPE_DECFLOAT */
+      4, /* C_ORM_TYPE_CHAR_FIXED */
+      5, /* C_ORM_TYPE_BINARY_FIXED */
+      2, /* C_ORM_TYPE_VARBINARY */
+      1, /* C_ORM_TYPE_GRAPHIC */
+      1, /* C_ORM_TYPE_VARGRAPHIC */
+      1, /* C_ORM_TYPE_TIME */
+      0  /* C_ORM_TYPE_UNKNOWN */
+  };
+  unsigned char k =
+      ((unsigned int)col->type < 24U) ? k_kind[(unsigned int)col->type] : 0U;
+  if (k == 1U || k == 2U) {
+    return (int)k;
+  }
+  if (k == 3U) {
+    return col->is_nullable ? 1 : 0;
+  }
+  if (k == 4U) {
+    return (col->fixed_length == 0U) ? 1 : 0;
+  }
+  if (k == 5U) {
+    return (col->fixed_length == 0U) ? 2 : 0;
+  }
+  return 0;
+}
+
+/**
+ * @brief Releases any dynamic column or ODO array allocations written into
+ * `out_c_struct` before an unpack error occurred.
+ * @param rec COBOL record AST.
+ * @param meta Table reflection metadata.
+ * @param out_c_struct Partially unpacked C struct.
+ * @return C_ORM_OK.
+ */
+static c_orm_error_t
+wire_partial_struct_cleanup_free(const c_orm_cobol_record_t *rec,
+                                 const c_orm_table_meta_t *meta,
+                                 void *out_c_struct) {
+  size_t i;
+  for (i = 0; i < meta->num_columns; ++i) {
+    const c_orm_column_meta_t *col = &meta->columns[i];
+    unsigned char *ptr = (unsigned char *)out_c_struct + col->offset;
+    int kind = wire_calc_col_cleanup_kind(col);
+    if (kind == 1) {
+      void *hp = NULL;
+      memcpy(&hp, ptr, sizeof(hp));
+      c_orm_system_free(hp);
+      hp = NULL;
+      memcpy(ptr, &hp, sizeof(hp));
+    } else if (kind == 2) {
+      c_orm_blob_t bl;
+      memcpy(&bl, ptr, sizeof(bl));
+      c_orm_system_free(bl.data);
+      memset(&bl, 0, sizeof(bl));
+      memcpy(ptr, &bl, sizeof(bl));
+    }
+  }
+  return wire_odo_fields_cleanup_free(rec->fields, rec->num_fields, meta,
+                                      out_c_struct);
+}
+
 C_ORM_EXPORT c_orm_error_t c_orm_copybook_unpack_struct(
     const c_orm_cobol_record_t *rec, const c_orm_table_meta_t *meta,
     const unsigned char *raw_buf, size_t raw_len, c_orm_codepage_t cp,
     int big_endian_comp, void *out_c_struct) {
+  c_orm_error_t rc;
   if (!rec || !meta || !raw_buf || !out_c_struct) {
     return C_ORM_ERROR_NULL_POINTER;
   }
-  return wire_unpack_fields_rec(rec, rec->fields, rec->num_fields, 0, raw_buf,
-                                raw_len, cp, big_endian_comp, meta,
-                                out_c_struct, NULL);
+  rc = wire_unpack_fields_rec(rec, rec->fields, rec->num_fields, 0, raw_buf,
+                              raw_len, cp, big_endian_comp, meta, out_c_struct,
+                              NULL);
+  if (rc != C_ORM_OK) {
+    wire_partial_struct_cleanup_free(rec, meta, out_c_struct);
+  }
+  return rc;
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_copybook_unpack_abstract(
     const c_orm_cobol_record_t *rec, const unsigned char *raw_buf,
     size_t raw_len, c_orm_codepage_t cp, int big_endian_comp,
     cdd_c_abstract_struct_t *out_abs_struct) {
+  c_orm_error_t rc;
   if (!rec || !raw_buf || !out_abs_struct) {
     return C_ORM_ERROR_NULL_POINTER;
   }
-  return wire_unpack_fields_rec(rec, rec->fields, rec->num_fields, 0, raw_buf,
-                                raw_len, cp, big_endian_comp, NULL, NULL,
-                                out_abs_struct);
+  rc = wire_unpack_fields_rec(rec, rec->fields, rec->num_fields, 0, raw_buf,
+                              raw_len, cp, big_endian_comp, NULL, NULL,
+                              out_abs_struct);
+  if (rc != C_ORM_OK) {
+    cdd_c_abstract_struct_free(out_abs_struct);
+  }
+  return rc;
 }
 
 /**

@@ -9,6 +9,7 @@ extern "C" {
 
 /* clang-format off */
 #include "c_orm_safe_crt.h"
+#include "c_orm_fs.h"
 #include "c_orm_api.h"
 #include "c_orm_db.h"
 #include "c_orm_db2.h"
@@ -28,6 +29,20 @@ extern "C" {
 #include <unistd.h>
 #endif
 #include "c_orm_migrations.h"
+
+/**
+ * @brief Forwards directly to the real `c_orm_migration_load_dir` before macro
+ * interception.
+ * @param dir_path Directory path.
+ * @param out_migrations Pointer to receive array of migrations.
+ * @param out_count Pointer to receive count.
+ * @return C_ORM_OK on success, or error code.
+ */
+static c_orm_error_t real_cli_load_dir(const char *dir_path,
+                                       c_orm_migration_t **out_migrations,
+                                       size_t *out_count) {
+  return c_orm_migration_load_dir(dir_path, out_migrations, out_count);
+}
 
 /**
  * @brief Mock migration directory loader for CLI tests.
@@ -235,13 +250,7 @@ TEST test_cli_init(void) {
   int argc;
 
   argc = 4;
-  remove("test_migrations_dir_cli/my_mig.up.sql");
-  remove("test_migrations_dir_cli/my_mig.down.sql");
-#if defined(_WIN32) || defined(_WIN64)
-  _rmdir("test_migrations_dir_cli");
-#else
-  rmdir("test_migrations_dir_cli");
-#endif
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_migrations_dir_cli", NULL));
 
   rc = (c_orm_error_t)c_orm_cli_main(argc, (char **)(size_t)argv);
   ASSERT_EQ(C_ORM_OK, rc);
@@ -363,7 +372,7 @@ TEST test_cli_generate(void) {
                                 "--db",
                                 "test_cli_gen.db",
                                 "--dir",
-                                "/dev/null/cannot_create"};
+                                "test_cli_gen.db/cannot_create"};
   char long_dir[520];
   const char *argv_long_dir[7];
 
@@ -428,9 +437,32 @@ TEST test_cli_generate(void) {
                            "test_cli_gen.db", "--dir",   "oom_load_dir"};
     const char *r_oom[] = {"c-orm-cli",       "rollback", "--db",
                            "test_cli_gen.db", "--dir",    "oom_load_dir"};
+    const char *g_not_found[] = {"c-orm-cli",  "generate",        "gen_users",
+                                 "--db",       "test_cli_gen.db", "--dir",
+                                 "missing_dir"};
     ASSERT_EQ(C_ORM_ERROR_MEMORY, c_orm_cli_main(7, (char **)(size_t)g_oom));
     ASSERT_EQ(C_ORM_ERROR_MEMORY, c_orm_cli_main(6, (char **)(size_t)m_oom));
     ASSERT_EQ(C_ORM_ERROR_MEMORY, c_orm_cli_main(6, (char **)(size_t)r_oom));
+    ASSERT_EQ(C_ORM_OK, c_orm_cli_main(7, (char **)(size_t)g_not_found));
+    {
+      c_orm_migration_t *dm = NULL;
+      size_t dc = 0;
+      size_t di;
+      ASSERT_EQ(C_ORM_OK, real_cli_load_dir("missing_dir", &dm, &dc));
+      for (di = 0; di < dc; ++di) {
+        char pbuf[256];
+        ASSERT_EQ(C_ORM_OK,
+                  C_ORM_SPRINTF(pbuf, sizeof(pbuf), "missing_dir/%s_%s.up.sql",
+                                dm[di].version, dm[di].name));
+        cli_rm(pbuf);
+        ASSERT_EQ(C_ORM_OK, C_ORM_SPRINTF(pbuf, sizeof(pbuf),
+                                          "missing_dir/%s_%s.down.sql",
+                                          dm[di].version, dm[di].name));
+        cli_rm(pbuf);
+      }
+      ASSERT_EQ(C_ORM_OK, c_orm_migration_free_array(dm, dc));
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("missing_dir", NULL));
+    }
   }
 
   /* Initial CREATE TABLE migration generation */
@@ -473,8 +505,7 @@ TEST test_cli_generate(void) {
     int sc;
     for (sc = 0;; sc++) {
       c_orm_mock_safe_crt_countdown = sc;
-      if (c_orm_cli_main(7, (char **)(size_t)argv_ok) == C_ORM_OK &&
-          c_orm_mock_safe_crt_countdown >= 0) {
+      if (c_orm_cli_main(7, (char **)(size_t)argv_ok) == C_ORM_OK) {
         c_orm_mock_safe_crt_countdown = -1;
         break;
       }
@@ -484,9 +515,10 @@ TEST test_cli_generate(void) {
   }
 #endif
 
-  /* Test down_file C_ORM_FOPEN failure via g_cli_fopen_cd = 1 (after load_dir
-   * reads .up/.down files, wait: C_ORM_FOPEN in c_orm_cli.c is only called on
-   * up_file & down_file!) */
+  /* Test up_file & down_file C_ORM_FOPEN failures via g_cli_fopen_cd = 0 / 1 */
+  g_cli_fopen_cd = 0;
+  rc = (c_orm_error_t)c_orm_cli_main(7, (char **)(size_t)argv_ok);
+  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, rc);
   g_cli_fopen_cd = 1;
   rc = (c_orm_error_t)c_orm_cli_main(7, (char **)(size_t)argv_ok);
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, rc);
@@ -788,7 +820,7 @@ TEST test_cli_sql2c(void) {
                          "test_out"};
 
   f = NULL;
-  MKDIR("test_out");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_out"));
 
   C_ORM_FOPEN(&f, "test_schema.sql", "w");
   ASSERT(f != NULL);
@@ -804,18 +836,9 @@ TEST test_cli_sql2c(void) {
   rc = (c_orm_error_t)c_orm_cli_main(4, (char **)(size_t)argv3);
   ASSERT(rc != C_ORM_OK);
 
-  remove("test_schema.sql");
-  remove("test_out/Models.h");
-  remove("test_out/Models.c");
-  remove("test_migrations_dir_cli/my_mig.up.sql");
-  remove("test_migrations_dir_cli/my_mig.down.sql");
-#if defined(_WIN32) || defined(_WIN64)
-  _rmdir("test_out");
-  _rmdir("test_migrations_dir_cli");
-#else
-  rmdir("test_out");
-  rmdir("test_migrations_dir_cli");
-#endif
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_schema.sql", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_out", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_migrations_dir_cli", NULL));
   PASS();
 }
 #endif
@@ -1154,24 +1177,26 @@ TEST test_cli_copybook_and_db2_odbc_branches(void) {
                              "test_cli_cr_dir"};
     ASSERT_EQ(C_ORM_ERROR_IO, c_orm_cli_run(4, (char **)(size_t)bad_init));
 
-    MKDIR("test_cli_cr_dir");
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_cli_cr_dir", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_cli_cr_dir"));
 #ifdef C_ORM_TEST_ALLOCATOR
     c_orm_mock_safe_crt_countdown = 0;
     ASSERT_NEQ(C_ORM_OK, c_orm_cli_run(5, (char **)(size_t)cr_args));
     c_orm_mock_safe_crt_countdown = 1;
     ASSERT_NEQ(C_ORM_OK, c_orm_cli_run(5, (char **)(size_t)cr_args));
     c_orm_mock_safe_crt_countdown = -1;
+    c_orm_set_allocators(cli_oom_malloc, c_orm_realloc, c_orm_free);
+    g_cli_oom_cd = 0;
+    ASSERT_EQ(C_ORM_ERROR_MEMORY, c_orm_cli_run(5, (char **)(size_t)cr_args));
+    g_cli_oom_cd = 1;
+    ASSERT_EQ(C_ORM_ERROR_MEMORY, c_orm_cli_run(5, (char **)(size_t)cr_args));
+    g_cli_oom_cd = -1;
+    c_orm_set_allocators(old_malloc, c_orm_realloc, c_orm_free);
 #endif
-    MKDIR("test_cli_cr_dir/mblock.down.sql");
+    ASSERT_EQ(C_ORM_OK,
+              c_orm_fs_create_directories("test_cli_cr_dir/mblock.down.sql"));
     ASSERT_EQ(C_ORM_ERROR_IO, c_orm_cli_run(5, (char **)(size_t)cr_args));
-    remove("test_cli_cr_dir/mblock.up.sql");
-#if defined(_WIN32) || defined(_WIN64)
-    _rmdir("test_cli_cr_dir/mblock.down.sql");
-    _rmdir("test_cli_cr_dir");
-#else
-    rmdir("test_cli_cr_dir/mblock.down.sql");
-    rmdir("test_cli_cr_dir");
-#endif
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_cli_cr_dir", NULL));
   }
 
   /* Prepare a valid free-format .cpy and .sql file */
@@ -1243,8 +1268,8 @@ TEST test_cli_copybook_and_db2_odbc_branches(void) {
     g_cli_oom_cd = -1;
     c_orm_set_allocators(old_malloc, c_orm_realloc, c_orm_free);
 
-    /* Output dir blocked by regular file -> c_orm_copybook_generate_c_files
-     * fails */
+    /* Output dir blocked by regular file -> c_orm_fs_create_directories fails;
+     * Models.h blocked by directory -> c_orm_copybook_generate_c_files fails */
     ASSERT_EQ(C_ORM_OK, C_ORM_FOPEN(&f, "test_c_file_block", "wb"));
     fclose(f);
     {
@@ -1253,7 +1278,11 @@ TEST test_cli_copybook_and_db2_odbc_branches(void) {
                              "--replacing",     ":P:=ACT"};
       ASSERT_NEQ(C_ORM_OK, c_orm_cli_run(6, (char **)(size_t)a_blk));
     }
-    remove("test_c_file_block");
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_c_file_block", NULL));
+
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_c_o/Models.h"));
+    ASSERT_NEQ(C_ORM_OK, c_orm_cli_run(8, (char **)(size_t)a_free));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_c_o", NULL));
 
     /* Valid free-format cpy2c + no --replacing */
     ASSERT_EQ(C_ORM_OK, c_orm_cli_run(8, (char **)(size_t)a_free));
@@ -1262,13 +1291,7 @@ TEST test_cli_copybook_and_db2_odbc_branches(void) {
                                "test_c_o"};
       ASSERT_EQ(C_ORM_OK, c_orm_cli_run(4, (char **)(size_t)a_norep));
     }
-    remove("test_c_o/Models.h");
-    remove("test_c_o/Models.c");
-#if defined(_WIN32) || defined(_WIN64)
-    _rmdir("test_c_o");
-#else
-    rmdir("test_c_o");
-#endif
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_c_o", NULL));
   }
 
   /* 3. cpy2sql across all dialects & error paths */
@@ -1436,7 +1459,7 @@ TEST test_cli_copybook_and_db2_odbc_branches(void) {
                                   "CREATE TABLE gen_users (id INT, name TEXT, "
                                   "email TEXT, bio TEXT);"));
       ASSERT_EQ(C_ORM_OK, ogdb->vtable->disconnect(ogdb));
-      MKDIR("test_cli_gen_migs");
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_cli_gen_migs"));
       ASSERT_EQ(C_ORM_OK,
                 C_ORM_FOPEN(&omf, "test_cli_gen_migs/000_init.up.sql", "wb"));
       fputs("CREATE TABLE gen_users (id INT, name TEXT);\n", omf);
@@ -1452,8 +1475,18 @@ TEST test_cli_copybook_and_db2_odbc_branches(void) {
       }
       g_cli_oom_cd = -1;
       c_orm_set_allocators(old_malloc, c_orm_realloc, c_orm_free);
-      clean_cli_mig_dir("test_cli_gen_migs");
-      cli_rm("test_cli_gen_migs/000_init.up.sql");
+
+      /* Also exercise cli_generate_migration dir creation blocked by a file */
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_cli_gen_migs", NULL));
+      ASSERT_EQ(C_ORM_OK,
+                c_orm_fs_write_file_text("test_cli_gen_blk", "blk", 0, 0));
+      {
+        const char *g_blk[] = {
+            "c-orm-cli",           "generate", "gen_users",           "--db",
+            "test_cli_gen_oom.db", "--dir",    "test_cli_gen_blk/sub"};
+        ASSERT_NEQ(C_ORM_OK, c_orm_cli_run(7, (char **)(size_t)g_blk));
+      }
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_cli_gen_blk", NULL));
       cli_rm("test_cli_gen_oom.db");
     }
 

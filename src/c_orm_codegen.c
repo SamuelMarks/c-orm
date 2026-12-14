@@ -5,6 +5,7 @@
 
 /* clang-format off */
 #include "c_orm_safe_crt.h"
+#include "c_orm_fs.h"
 #include "c_orm_codegen.h"
 #include "c_orm_copybook.h"
 #include "c_orm_log.h"
@@ -28,38 +29,52 @@ C_ORM_EXPORT int c_orm_mock_codegen_io_fail = 0;
 #endif /* C_ORM_TEST_ALLOCATOR */
 
 /**
- * @brief Checks if non-NULL `path` ends with `.cpy` or `.cob` (ASCII
- * case-insensitive).
+ * @brief Checks via `c_orm_fs_extension` (`c-fs`) if non-empty `path` ends
+ * with `.cpy` or `.cob` (ASCII case-insensitive).
  * @param path Validated non-NULL input file path.
- * @return 1 for `.cpy`/`.cob`, 0 otherwise.
+ * @param out_is_cpy Output flag set to 1 for `.cpy`/`.cob`, 0 otherwise.
+ * @return C_ORM_OK on success, or error code on allocation/validation failure.
  */
-static int codegen_calc_is_copybook_ext(const char *path) {
-  static const char *exts[2] = {".cpy", ".cob"};
-  size_t plen;
+static c_orm_error_t codegen_has_copybook_ext(const char *path,
+                                              int *out_is_cpy) {
+  static const char *const exts[2] = {".cpy", ".cob"};
+  char *ext = NULL;
+  size_t elen;
   size_t e;
-  plen = strlen(path);
-  if (plen < 4) {
-    return 0;
+  c_orm_error_t rc;
+
+  *out_is_cpy = 0;
+  if (path[0] == '\0') {
+    return C_ORM_ERROR_UNKNOWN;
   }
-  for (e = 0; e < 2; ++e) {
-    size_t k;
-    int matched = 1;
-    for (k = 0; k < 4; ++k) {
-      unsigned char a = (unsigned char)path[plen - 4 + k];
-      unsigned char b = (unsigned char)exts[e][k];
-      if (a >= 'A' && a <= 'Z') {
-        a = (unsigned char)(a + ('a' - 'A'));
+  rc = c_orm_fs_extension(path, &ext);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
+  elen = strlen(ext);
+  if (elen == 4U) {
+    for (e = 0; e < 2U; ++e) {
+      size_t k;
+      int matched = 1;
+      for (k = 0; k < 4U; ++k) {
+        unsigned char a = (unsigned char)ext[k];
+        unsigned char b = (unsigned char)exts[e][k];
+        if (a >= 'A' && a <= 'Z') {
+          a = (unsigned char)(a + ('a' - 'A'));
+        }
+        if (a != b) {
+          matched = 0;
+          break;
+        }
       }
-      if (a != b) {
-        matched = 0;
+      if (matched) {
+        *out_is_cpy = 1;
         break;
       }
     }
-    if (matched) {
-      return 1;
-    }
   }
-  return 0;
+  c_orm_system_free(ext);
+  return C_ORM_OK;
 }
 
 /**
@@ -73,7 +88,7 @@ c_orm_error_t c_orm_codegen_generate(const char *schema_file,
                                      const char *output_dir) {
   c_orm_error_t rc;
   char *sql_data = NULL;
-  long sql_size;
+  size_t sql_len = 0;
   struct sql_table_t *tables = NULL;
   size_t n_tables = 0;
   size_t i;
@@ -89,7 +104,10 @@ c_orm_error_t c_orm_codegen_generate(const char *schema_file,
     return C_ORM_ERROR_UNKNOWN;
   }
 
-  is_cpy = codegen_calc_is_copybook_ext(schema_file);
+  rc = codegen_has_copybook_ext(schema_file, &is_cpy);
+  if (rc != C_ORM_OK) {
+    goto cleanup;
+  }
 
   if (is_cpy) {
     c_orm_cobol_record_t *rec = NULL;
@@ -108,38 +126,16 @@ c_orm_error_t c_orm_codegen_generate(const char *schema_file,
     goto cleanup;
   }
 
-  rc = C_ORM_FOPEN(&fp, schema_file, "rb");
+  rc = c_orm_fs_read_file_text(schema_file, &sql_data, &sql_len);
   if (rc != C_ORM_OK) {
-    LOG_DEBUG("c_orm_codegen_generate: failed to open schema_file");
+    LOG_DEBUG("c_orm_codegen_generate: failed to read schema_file");
     goto cleanup;
   }
-
-  fseek(fp, 0, SEEK_END);
-  sql_size = ftell(fp);
-  fseek(fp, 0, SEEK_SET);
-
-  if (sql_size <= 0) {
+  if (sql_len == 0U) {
     LOG_DEBUG("c_orm_codegen_generate: empty schema file");
-    fclose(fp);
     rc = C_ORM_ERROR_UNKNOWN;
     goto cleanup;
   }
-
-  rc = c_orm_system_malloc((size_t)sql_size + 1, (void **)&sql_data);
-  if (rc != C_ORM_OK) {
-    LOG_DEBUG("c_orm_codegen_generate: OOM");
-    fclose(fp);
-    goto cleanup;
-  }
-  if (fread(sql_data, 1, (size_t)sql_size, fp) != (size_t)sql_size) {
-    LOG_DEBUG("c_orm_codegen_generate: read error");
-    fclose(fp);
-    rc = C_ORM_ERROR_UNKNOWN;
-    goto cleanup;
-  }
-  sql_data[sql_size] = '\0';
-  fclose(fp);
-  fp = NULL;
 
   rc = parse_sql_ddl(sql_data, &tables, &n_tables);
   if (rc != C_ORM_OK) {
@@ -152,22 +148,15 @@ c_orm_error_t c_orm_codegen_generate(const char *schema_file,
     goto cleanup;
   }
 
-  {
-    size_t dir_len = strlen(output_dir);
-    rc = c_orm_system_malloc(dir_len + 32, (void **)&h_path);
-    if (rc != C_ORM_OK) {
-      LOG_DEBUG("c_orm_codegen_generate: OOM for h_path");
-      goto cleanup;
-    }
-    rc = c_orm_system_malloc(dir_len + 32, (void **)&c_path);
-    if (rc != C_ORM_OK) {
-      LOG_DEBUG("c_orm_codegen_generate: OOM for c_path");
-      goto cleanup;
-    }
-    memcpy(h_path, output_dir, dir_len);
-    memcpy(h_path + dir_len, "/Models.h", 10);
-    memcpy(c_path, output_dir, dir_len);
-    memcpy(c_path + dir_len, "/Models.c", 10);
+  rc = c_orm_fs_join_path(output_dir, "Models.h", &h_path);
+  if (rc != C_ORM_OK) {
+    LOG_DEBUG("c_orm_codegen_generate: join_path failed for Models.h");
+    goto cleanup;
+  }
+  rc = c_orm_fs_join_path(output_dir, "Models.c", &c_path);
+  if (rc != C_ORM_OK) {
+    LOG_DEBUG("c_orm_codegen_generate: join_path failed for Models.c");
+    goto cleanup;
   }
 
   rc = C_ORM_FOPEN(&fp, h_path, "wb");

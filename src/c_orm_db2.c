@@ -14,10 +14,68 @@
 #include "c_orm_string_builder.h"
 #include <stddef.h>
 #include <string.h>
+#if !defined(C_ORM_NO_THREADS) && !defined(_WIN32) && !defined(_WIN64) &&      \
+    !defined(__EMSCRIPTEN__)
+#include <pthread.h>
+#endif
+#if (defined(_WIN32) || defined(_WIN64)) && !defined(C_ORM_NO_THREADS) &&      \
+    defined(_MSC_VER)
+#include <intrin.h>
+#endif
 /* clang-format on */
 
 static c_orm_driver_vtable_t g_db2_vtable;
 static int g_db2_vtable_init = 0;
+
+#if !defined(C_ORM_NO_THREADS) && !defined(__EMSCRIPTEN__)
+#if defined(_WIN32) || defined(_WIN64)
+static volatile long g_db2_vtable_spinlock = 0;
+#else
+static pthread_mutex_t g_db2_vtable_mutex = PTHREAD_MUTEX_INITIALIZER;
+#endif
+#endif
+
+#if !defined(C_ORM_NO_THREADS) && !defined(__EMSCRIPTEN__)
+#if defined(_MSC_VER)
+#define DB2_VTABLE_LOCK()                                                      \
+  do {                                                                         \
+    while (_InterlockedCompareExchange(&g_db2_vtable_spinlock, 1L, 0L) !=      \
+           0L) {                                                               \
+    }                                                                          \
+  } while (0)
+#define DB2_VTABLE_UNLOCK()                                                    \
+  do {                                                                         \
+    g_db2_vtable_spinlock = 0;                                                 \
+  } while (0)
+#elif defined(_WIN32) || defined(_WIN64)
+#define DB2_VTABLE_LOCK()                                                      \
+  do {                                                                         \
+    while (__sync_val_compare_and_swap(&g_db2_vtable_spinlock, 0L, 1L) !=      \
+           0L) {                                                               \
+    }                                                                          \
+  } while (0)
+#define DB2_VTABLE_UNLOCK()                                                    \
+  do {                                                                         \
+    g_db2_vtable_spinlock = 0;                                                 \
+  } while (0)
+#else
+#define DB2_VTABLE_LOCK()                                                      \
+  do {                                                                         \
+    pthread_mutex_lock(&g_db2_vtable_mutex);                                   \
+  } while (0)
+#define DB2_VTABLE_UNLOCK()                                                    \
+  do {                                                                         \
+    pthread_mutex_unlock(&g_db2_vtable_mutex);                                 \
+  } while (0)
+#endif
+#else
+#define DB2_VTABLE_LOCK()                                                      \
+  do {                                                                         \
+  } while (0)
+#define DB2_VTABLE_UNLOCK()                                                    \
+  do {                                                                         \
+  } while (0)
+#endif
 
 /**
  * @brief Case-insensitive ASCII prefix match helper.
@@ -688,8 +746,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_set_current_schema(c_orm_db_t *db,
     if (db2_calc_strcpy_opt(schema_mut, sizeof(schema_mut), schema) &&
         C_ORM_SQL_SUCCEEDED(api->SQLSetConnectAttr(
             hdbc, C_ORM_SQL_ATTR_CURRENT_SCHEMA, schema_mut, C_ORM_SQL_NTS))) {
-      c_orm_string_builder_free(sb);
-      return C_ORM_OK;
+      return c_orm_string_builder_free(sb);
     }
   }
 
@@ -777,7 +834,7 @@ static c_orm_error_t db2_get_last_insert_rowid(c_orm_db_t *db,
   }
   return db->vtable->finalize(q);
 
-rowid_err:;
+rowid_err:
   db2_stmt_cleanup_free(db, q);
   return rc;
 }
@@ -789,12 +846,14 @@ c_orm_db2_get_vtable(const c_orm_driver_vtable_t **out_vtable) {
   if (rc != C_ORM_OK) {
     return rc;
   }
+  DB2_VTABLE_LOCK();
   if (!g_db2_vtable_init) {
     g_db2_vtable = **out_vtable;
     g_db2_vtable.connect = c_orm_db2_connect;
     g_db2_vtable.get_last_insert_rowid = db2_get_last_insert_rowid;
     g_db2_vtable_init = 1;
   }
+  DB2_VTABLE_UNLOCK();
   *out_vtable = &g_db2_vtable;
   return C_ORM_OK;
 }
@@ -1144,11 +1203,24 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_lob_free_locator(c_orm_db_t *db,
 
   if (api->SQLExecDirect) {
     sret = api->SQLExecDirect(hstmt, free_sql, C_ORM_SQL_NTS);
-  } else {
+  } else if (api->SQLPrepare) {
     sret = api->SQLPrepare(hstmt, free_sql, C_ORM_SQL_NTS);
     if (C_ORM_SQL_SUCCEEDED(sret)) {
       sret = api->SQLExecute(hstmt);
     }
+  } else if (api->SQLPrepareW) {
+    c_orm_sqlwchar_t wfree[15];
+    size_t wi;
+    for (wi = 0; wi < 15; wi++) {
+      wfree[wi] = (c_orm_sqlwchar_t)free_sql[wi];
+    }
+    sret = api->SQLPrepareW(hstmt, wfree, C_ORM_SQL_NTS);
+    if (C_ORM_SQL_SUCCEEDED(sret)) {
+      sret = api->SQLExecute(hstmt);
+    }
+  } else {
+    api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, hstmt);
+    return C_ORM_ERROR_NOT_IMPLEMENTED;
   }
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
     return c_orm_odbc_harvest_diag_free_stmt(db, hstmt, "FREE LOCATOR",

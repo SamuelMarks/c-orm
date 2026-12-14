@@ -73,7 +73,7 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(c-orm)
 
-target_link_libraries(your_app PRIVATE c-orm)
+target_link_libraries(your_app PRIVATE c-orm::c-orm)
 ```
 
 ### Building Locally
@@ -109,17 +109,21 @@ ctest --test-dir build --output-on-failure
 - `C_ORM_CRT_LINKAGE` (`""` | `static` | `dynamic`): Select MSVC `/MT`/`/MTd` vs `/MD`/`/MDd` CRT linkage.
 - `C_ORM_CHARSET` (`UNICODE` [Default] | `ANSI`): Toggle Windows `UNICODE`/`_UNICODE` vs `_MBCS` character sets.
 - `C_ORM_THREADING` (Default: `ON`): Enable OS mutexes (`CRITICAL_SECTION` / `pthread_mutex_t`); `OFF` defines `C_ORM_NO_THREADS`.
-- `C_ORM_LTO` (Default: `OFF`): Enable Interprocedural / Link-Time Optimization (`CMAKE_INTERPROCEDURAL_OPTIMIZATION`).
+- `C_ORM_LTO` (Default: `OFF`): Enable target-scoped Interprocedural / Link-Time Optimization (`INTERPROCEDURAL_OPTIMIZATION`).
+- `C_ORM_COVERAGE` (Default: `OFF`): Enable target-scoped `--coverage` instrumentation in top-level builds.
 - `C_ORM_MSVC_RTC` (`OFF` [Default] | `1` | `s` | `u`): Enable MSVC runtime checks (`/RTC1`, `/RTCs`, `/RTCu`).
-- `C_ORM_BUILD_TESTS` (Default: `ON`): Build test suites and enable `C_ORM_TEST_ALLOCATOR` fault-injection hooks.
-- `C_ORM_BUILD_EXAMPLES` (Default: `ON`): Build example applications (`examples/`).
+- `C_ORM_BUILD_TESTS` (Default: `ON` when top-level, `OFF` as subproject): Build test suites.
+- `C_ORM_ENABLE_TEST_ALLOCATOR` (Default: `${C_ORM_BUILD_TESTS}`): Enable `C_ORM_TEST_ALLOCATOR` fault-injection hooks.
+- `C_ORM_BUILD_EXAMPLES` (Default: `ON` when top-level, `OFF` as subproject): Build example applications (`examples/`).
+- `C_ORM_BUILD_CLI` (Default: `ON` when top-level, `OFF` as subproject): Build the `c-orm-cli` executable.
 - `C_ORM_BUILD_BENCHMARKS` (Default: `OFF`): Build benchmark suite (`tests/benchmarks/`).
-- `C_ORM_FORCE_FETCH_MASTER` (Default: `OFF`): Force fetching latest `master` of `SamuelMarks/*` dependencies via `FetchContent`.
+- `C_ORM_INSTALL` (Default: `ON` when top-level, `OFF` as subproject): Generate install, `pkg-config`, and packaging targets.
+- `C_ORM_FORCE_FETCH_MASTER` (Default: `OFF`): Force fetching latest `master` of upstream dependencies from GitHub via `FetchContent` instead of resolving local `../<project>` checkouts first (`../c-str-span`, `../c89stringutils`, `../c-fs`).
 
 ## Supported Compilers & Platforms
 
-- **Compilers**: GCC, Clang / AppleClang, MSVC (Visual Studio 2005 through 2026), MinGW-w64, Cygwin, Emscripten (`emcc`).
-- **Operating Systems**: Linux, macOS, Windows (x86, x64, ARM64), FreeBSD, WebAssembly.
+- **Compilers**: GCC, Clang / AppleClang, MSVC (Visual Studio 2005 through 2026), OpenWatcom v2, MinGW-w64, Cygwin, Emscripten (`emcc`).
+- **Operating Systems**: Linux, macOS, Windows (x86, x64, ARM64), MS-DOS / FreeDOS (`I86` & `I386`), FreeBSD, WebAssembly.
 
 ## Documentation
 

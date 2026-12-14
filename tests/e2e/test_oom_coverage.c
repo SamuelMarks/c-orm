@@ -19,14 +19,8 @@ extern "C" {
 #include <stdlib.h>
 #include <string.h>
 #include "c_orm_codegen.h"
+#include "c_orm_fs.h"
 #include "cdd_c_ir.h"
-#if defined(_WIN32) || defined(_MSC_VER)
-#include <direct.h>
-#define TEST_MKDIR(p) _mkdir(p)
-#else
-#include <sys/stat.h>
-#define TEST_MKDIR(p) mkdir(p, 0777)
-#endif
 #include "test_assert_zero_branch.h"
 /* clang-format on */
 
@@ -131,7 +125,7 @@ static c_orm_error_t do_codegen(const char *schema_path) {
  */
 TEST test_codegen_oom(void) {
   int i;
-  TEST_MKDIR("test_out");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_out"));
   for (i = 0; i < 3; i++) {
     oom_countdown = i;
     oom_active = 1;

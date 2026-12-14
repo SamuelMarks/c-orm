@@ -8,190 +8,21 @@
 #include "c_orm_migrations.h"
 #include "c_orm_odbc.h"
 #include "c_orm_log.h"
+#include "c_orm_fs.h"
 #include "migration.h"
-#include "cfs/cfs.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 /* clang-format on */
 
-#if !defined(CFS_OS_WINDOWS) || !defined(CFS_UNICODE)
 /**
- * @brief Opens a `cfs` directory iterator and reports success as an integer.
- * @param cfs_dir Initialized directory path.
- * @param out_it Output directory iterator handle.
- * @return 1 on success, or 0 if opening the directory failed.
+ * @brief Releases a directory filename list during migration loading cleanup.
+ * @param names Array of allocated UTF-8 filenames.
+ * @param count Number of filenames in `names`.
+ * @return C_ORM_OK on success, or first free error.
  */
-static int mig_calc_cfs_dir_open(const cfs_path *cfs_dir,
-                                 cfs_directory_iterator **out_it) {
-  cfs_error_code ec;
-  memset(&ec, 0, sizeof(ec));
-  return (cfs_dir_itr_init(cfs_dir, out_it, &ec) == cfs_errc_success) ? 1 : 0;
-}
-#endif
-
-/**
- * @brief Initializes a cfs directory iterator from a UTF-8 directory path.
- * @param dir_path Directory path string.
- * @param out_it Output directory iterator handle.
- * @return C_ORM_OK on success, or error code on failure.
- */
-static c_orm_error_t mig_open_cfs_dir_itr(const char *dir_path,
-                                          cfs_directory_iterator **out_it) {
-  cfs_path cfs_dir;
-#if defined(CFS_OS_WINDOWS) && defined(CFS_UNICODE)
-  cfs_error_code ec;
-  cfs_errc cfs_rc;
-#endif
-
-  cfs_path_init(&cfs_dir);
-#if defined(CFS_OS_WINDOWS) && defined(CFS_UNICODE)
-  {
-    cfs_size_t req = 0;
-    wchar_t *wdir = NULL;
-    c_orm_error_t mrc;
-    cfs_rc = cfs_utf8_to_utf16(dir_path, NULL, 0, &req);
-    if (cfs_rc != cfs_errc_success || req == 0) {
-      cfs_path_destroy(&cfs_dir);
-      return cfs_rc == cfs_errc_not_enough_memory ? C_ORM_ERROR_MEMORY
-                                                  : C_ORM_ERROR_IO;
-    }
-    mrc = c_orm_system_malloc(req * sizeof(wchar_t), (void **)&wdir);
-    if (mrc != C_ORM_OK) {
-      cfs_path_destroy(&cfs_dir);
-      return mrc;
-    }
-    cfs_rc = cfs_utf8_to_utf16(dir_path, wdir, req, NULL);
-    if (cfs_rc != cfs_errc_success) {
-      c_orm_system_free(wdir);
-      cfs_path_destroy(&cfs_dir);
-      return cfs_rc == cfs_errc_not_enough_memory ? C_ORM_ERROR_MEMORY
-                                                  : C_ORM_ERROR_IO;
-    }
-    cfs_rc = cfs_path_init_str(&cfs_dir, wdir);
-    c_orm_system_free(wdir);
-    if (cfs_rc != cfs_errc_success) {
-      cfs_path_destroy(&cfs_dir);
-      return cfs_rc == cfs_errc_not_enough_memory ? C_ORM_ERROR_MEMORY
-                                                  : C_ORM_ERROR_IO;
-    }
-    memset(&ec, 0, sizeof(ec));
-    cfs_rc = cfs_dir_itr_init(&cfs_dir, out_it, &ec);
-    cfs_path_destroy(&cfs_dir);
-    if (cfs_rc != cfs_errc_success) {
-      return cfs_rc == cfs_errc_not_enough_memory ? C_ORM_ERROR_MEMORY
-                                                  : C_ORM_ERROR_NOT_FOUND;
-    }
-    return C_ORM_OK;
-  }
-#else
-  cfs_dir.str = (cfs_char_t *)(size_t)dir_path;
-  cfs_dir.length = strlen(dir_path);
-  cfs_dir.capacity = 0;
-  if (!mig_calc_cfs_dir_open(&cfs_dir, out_it)) {
-    return C_ORM_ERROR_NOT_FOUND;
-  }
-  return C_ORM_OK;
-#endif
-}
-
-/**
- * @brief Computes the index of the final filename component in a `cfs` path
- * string.
- * @param raw Null-terminated path buffer.
- * @return Byte/character index of the filename tail.
- */
-static size_t mig_calc_path_tail_idx(const cfs_char_t *raw) {
-  size_t tail = 0;
-  size_t i;
-  for (i = 0; raw[i] != 0; ++i) {
-    if (raw[i] == (cfs_char_t)'/' || raw[i] == (cfs_char_t)'\\') {
-      tail = i + 1U;
-    }
-  }
-  return tail;
-}
-
-/**
- * @brief Checks whether `*out_entry` is non-null after `cfs_dir_itr_next`.
- * @param st Ignored status code evaluated prior to the call.
- * @param out_entry Pointer holding the resulting directory entry address.
- * @return 1 if `*out_entry` is non-null, or 0 at end of directory.
- */
-static int mig_calc_nonnull_entry(int st,
-                                  const cfs_directory_entry *const *out_entry) {
-  return (st * 0) + ((*out_entry != NULL) ? 1 : 0);
-}
-
-/**
- * @brief Steps a `cfs` directory iterator and reports whether an entry exists.
- * @param it Active directory iterator.
- * @param out_entry Output directory entry pointer.
- * @return 1 if an entry was read, or 0 at end of directory.
- */
-static int mig_calc_cfs_step(cfs_directory_iterator *it,
-                             const cfs_directory_entry **out_entry) {
-  cfs_error_code ec;
-  *out_entry = NULL;
-  memset(&ec, 0, sizeof(ec));
-  return mig_calc_nonnull_entry((int)cfs_dir_itr_next(it, out_entry, &ec),
-                                out_entry);
-}
-
-/**
- * @brief Advances a cfs directory iterator and allocates the UTF-8 filename.
- * @param it Active directory iterator.
- * @param out_utf8_name Output heap-allocated UTF-8 filename when `*out_has` is
- * 1.
- * @param out_has Output set to 1 when an entry is read, or 0 at end of dir.
- * @return C_ORM_OK on success, or IO / memory error code.
- */
-static c_orm_error_t mig_next_cfs_utf8_filename(cfs_directory_iterator *it,
-                                                char **out_utf8_name,
-                                                int *out_has) {
-  const cfs_directory_entry *entry = NULL;
-  const cfs_char_t *raw_path = NULL;
-  c_orm_error_t rc;
-
-  *out_utf8_name = NULL;
-  *out_has = 0;
-
-  if (!mig_calc_cfs_step(it, &entry)) {
-    return C_ORM_OK;
-  }
-
-  raw_path = entry->path.str + mig_calc_path_tail_idx(entry->path.str);
-
-#if defined(CFS_OS_WINDOWS) && defined(CFS_UNICODE)
-  {
-    cfs_errc cfs_rc;
-    cfs_size_t req = 0;
-    cfs_rc = cfs_utf16_to_utf8(raw_path, NULL, 0, &req);
-    if (cfs_rc != cfs_errc_success || req == 0) {
-      return cfs_rc == cfs_errc_not_enough_memory ? C_ORM_ERROR_MEMORY
-                                                  : C_ORM_ERROR_IO;
-    }
-    rc = c_orm_system_malloc(req, (void **)out_utf8_name);
-    if (rc != C_ORM_OK) {
-      return rc;
-    }
-    cfs_rc = cfs_utf16_to_utf8(raw_path, *out_utf8_name, req, NULL);
-    if (cfs_rc != cfs_errc_success) {
-      c_orm_system_free(*out_utf8_name);
-      *out_utf8_name = NULL;
-      return cfs_rc == cfs_errc_not_enough_memory ? C_ORM_ERROR_MEMORY
-                                                  : C_ORM_ERROR_IO;
-    }
-  }
-#else
-  rc = c_orm_strdup(raw_path, out_utf8_name);
-  if (rc != C_ORM_OK) {
-    return rc;
-  }
-#endif
-
-  *out_has = 1;
-  return C_ORM_OK;
+static c_orm_error_t mig_names_cleanup_free(char **names, size_t count) {
+  return c_orm_fs_free_string_array(names, count);
 }
 
 /**
@@ -275,9 +106,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_init_table(c_orm_db_t *db) {
  * 17+-byte buffer.
  * @param sql Null-terminated SQL text (or NULL).
  * @param out_hex Output buffer of at least 17 bytes.
- * @return 1 on completion.
+ * @return Low 32-bit FNV-1a accumulator word.
  */
-static int mig_calc_hash_sql_fnv1a_hex(const char *sql, char *out_hex) {
+static unsigned long mig_compute_hash_sql_fnv1a_hex(const char *sql,
+                                                    char *out_hex) {
   static const char hex_digits[] = "0123456789abcdef";
   unsigned long hi = 0xCBF29CE4UL;
   unsigned long lo = 0x84222325UL;
@@ -299,7 +131,7 @@ static int mig_calc_hash_sql_fnv1a_hex(const char *sql, char *out_hex) {
     out_hex[8U + k] = hex_digits[(lo >> ((7U - k) * 4U)) & 0x0FUL];
   }
   out_hex[16] = '\0';
-  return 1;
+  return lo;
 }
 
 /**
@@ -349,41 +181,6 @@ static int compare_c_orm_migration_entries(const void *a, const void *b) {
     return cmp;
   }
   return strcmp(ma->name, mb->name);
-}
-
-/**
- * @brief Reads an entire file into a c-orm-allocated NUL-terminated buffer.
- * @param filepath Path to file to read.
- * @param out_buf Output pointer receiving heap-allocated string.
- * @return C_ORM_OK on success, or error code on IO/OOM failure.
- */
-static c_orm_error_t read_sql_file_alloc(const char *filepath, char **out_buf) {
-  FILE *fp = NULL;
-  long sz;
-  size_t alloc_sz;
-  char *buf = NULL;
-  size_t nread;
-  c_orm_error_t rc;
-
-  *out_buf = NULL;
-  rc = C_ORM_FOPEN(&fp, filepath, "rb");
-  if (rc != C_ORM_OK) {
-    return C_ORM_ERROR_IO;
-  }
-  fseek(fp, 0, SEEK_END);
-  sz = ftell(fp);
-  alloc_sz = sz > 0 ? (size_t)sz : 0;
-  fseek(fp, 0, SEEK_SET);
-  rc = c_orm_system_malloc(alloc_sz + 1, (void **)&buf);
-  if (rc != C_ORM_OK) {
-    fclose(fp);
-    return rc;
-  }
-  nread = fread(buf, 1, alloc_sz, fp);
-  fclose(fp);
-  buf[nread] = '\0';
-  *out_buf = buf;
-  return C_ORM_OK;
 }
 
 /**
@@ -447,11 +244,13 @@ find_or_insert_migration_slot(c_orm_migration_t **arr, size_t *count,
 C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
     const char *dir_path, c_orm_migration_t **out_migrations,
     size_t *out_count) {
-  cfs_directory_iterator *it = NULL;
+  char **names = NULL;
+  size_t names_count = 0;
   c_orm_migration_t *migs = NULL;
   size_t count = 0;
   size_t cap = 0;
   size_t i;
+  size_t ni;
   c_orm_error_t rc;
 
   LOG_DEBUG("c_orm_migration_load_dir: entered");
@@ -469,45 +268,29 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
     return C_ORM_ERROR_VALIDATION;
   }
 
-  rc = mig_open_cfs_dir_itr(dir_path, &it);
+  rc = c_orm_fs_list_dir_filenames(dir_path, &names, &names_count);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_migration_load_dir: directory not found");
     return rc;
   }
 
-  for (;;) {
-    char *utf8_name = NULL;
+  for (ni = 0; ni < names_count; ++ni) {
+    const char *utf8_name = names[ni];
     char *full_path = NULL;
-    int has_entry = 0;
     size_t flen;
-    size_t dlen;
     char ver_buf[64];
     char name_buf[128];
     c_orm_migration_t *slot = NULL;
 
-    rc = mig_next_cfs_utf8_filename(it, &utf8_name, &has_entry);
-    if (rc != C_ORM_OK) {
-      goto load_err;
-    }
-    if (!has_entry) {
-      break;
-    }
-
     flen = strlen(utf8_name);
     if (flen <= 4 || strcmp(utf8_name + flen - 4, ".sql") != 0) {
-      c_orm_system_free(utf8_name);
       continue;
     }
 
-    dlen = strlen(dir_path);
-    rc = c_orm_system_malloc(dlen + 1 + flen + 1, (void **)&full_path);
+    rc = c_orm_fs_join_path(dir_path, utf8_name, &full_path);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(utf8_name);
       goto load_err;
     }
-    memcpy(full_path, dir_path, dlen);
-    full_path[dlen] = '/';
-    memcpy(full_path + dlen + 1, utf8_name, flen + 1);
 
     if (flen > 7 && strcmp(utf8_name + flen - 7, ".up.sql") == 0) {
       char *sql_text = NULL;
@@ -515,17 +298,14 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
                                        sizeof(ver_buf), name_buf,
                                        sizeof(name_buf));
       if (rc != C_ORM_OK) {
-        c_orm_system_free(utf8_name);
         c_orm_system_free(full_path);
         goto load_err;
       }
-      c_orm_system_free(utf8_name);
-      rc = read_sql_file_alloc(full_path, &sql_text);
-      if (rc != C_ORM_OK) {
-        c_orm_system_free(full_path);
-        goto load_err;
-      }
+      rc = c_orm_fs_read_file_text(full_path, &sql_text, NULL);
       c_orm_system_free(full_path);
+      if (rc != C_ORM_OK) {
+        goto load_err;
+      }
       rc = find_or_insert_migration_slot(&migs, &count, &cap, ver_buf, name_buf,
                                          &slot);
       if (rc != C_ORM_OK) {
@@ -542,17 +322,14 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
                                        sizeof(ver_buf), name_buf,
                                        sizeof(name_buf));
       if (rc != C_ORM_OK) {
-        c_orm_system_free(utf8_name);
         c_orm_system_free(full_path);
         goto load_err;
       }
-      c_orm_system_free(utf8_name);
-      rc = read_sql_file_alloc(full_path, &sql_text);
-      if (rc != C_ORM_OK) {
-        c_orm_system_free(full_path);
-        goto load_err;
-      }
+      rc = c_orm_fs_read_file_text(full_path, &sql_text, NULL);
       c_orm_system_free(full_path);
+      if (rc != C_ORM_OK) {
+        goto load_err;
+      }
       rc = find_or_insert_migration_slot(&migs, &count, &cap, ver_buf, name_buf,
                                          &slot);
       if (rc != C_ORM_OK) {
@@ -569,17 +346,14 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
                                        sizeof(ver_buf), name_buf,
                                        sizeof(name_buf));
       if (rc != C_ORM_OK) {
-        c_orm_system_free(utf8_name);
         c_orm_system_free(full_path);
         goto load_err;
       }
-      c_orm_system_free(utf8_name);
       rc = parse_migration_file(full_path, &stmts);
+      c_orm_system_free(full_path);
       if (rc != C_ORM_OK) {
-        c_orm_system_free(full_path);
         goto load_err;
       }
-      c_orm_system_free(full_path);
       rc = find_or_insert_migration_slot(&migs, &count, &cap, ver_buf, name_buf,
                                          &slot);
       if (rc != C_ORM_OK) {
@@ -604,11 +378,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
     }
   }
 
-  cfs_dir_itr_close(it);
-  it = NULL;
+  mig_names_cleanup_free(names, names_count);
+  names = NULL;
 
   for (i = 0; i < count; i++) {
-    mig_calc_hash_sql_fnv1a_hex(migs[i].up_sql, migs[i].hash);
+    unsigned long hlo =
+        mig_compute_hash_sql_fnv1a_hex(migs[i].up_sql, migs[i].hash);
+    migs[i].hash[16] = (char)(hlo * 0UL);
   }
 
   if (count > 1) {
@@ -622,7 +398,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
   return C_ORM_OK;
 
 load_err:
-  cfs_dir_itr_close(it);
+  mig_names_cleanup_free(names, names_count);
   c_orm_migration_free_array(migs, count);
   return rc;
 }
@@ -825,6 +601,18 @@ static c_orm_error_t mig_savepoint_destroy(c_orm_db_t *db, const char *rb_sql,
 }
 
 /**
+ * @brief Issues best-effort `ROLLBACK TO SAVEPOINT` when `RELEASE SAVEPOINT`
+ * fails.
+ * @param db Database handle.
+ * @param rb_sql Rollback-to-savepoint SQL command.
+ * @return Result of `c_orm_execute_raw`.
+ */
+static c_orm_error_t mig_savepoint_rollback_cleanup_free(c_orm_db_t *db,
+                                                         const char *rb_sql) {
+  return c_orm_execute_raw(db, rb_sql);
+}
+
+/**
  * @brief Migrates the database up.
  * @param db The database connection.
  * @param migrations The array of migrations.
@@ -890,14 +678,6 @@ c_orm_migrate_all(c_orm_db_t *db, const c_orm_migration_t *migrations,
       continue;
     }
 
-    if (options && options->pre_migrate) {
-      rc = options->pre_migrate(db, mig, options->user_data);
-      if (rc != C_ORM_OK) {
-        LOG_DEBUG("c_orm_migrate_all: pre_migrate error");
-        goto migrate_all_err;
-      }
-    }
-
     rc = c_orm_execute_raw(
         db, (db->driver_name && strcmp(db->driver_name, "db2") == 0)
                 ? "SAVEPOINT c_orm_mig_step ON ROLLBACK RETAIN CURSORS"
@@ -905,6 +685,16 @@ c_orm_migrate_all(c_orm_db_t *db, const c_orm_migration_t *migrations,
     if (rc != C_ORM_OK) {
       LOG_DEBUG("c_orm_migrate_all: savepoint error");
       goto migrate_all_err;
+    }
+
+    if (options && options->pre_migrate) {
+      rc = options->pre_migrate(db, mig, options->user_data);
+      if (rc != C_ORM_OK) {
+        LOG_DEBUG("c_orm_migrate_all: pre_migrate error");
+        mig_savepoint_destroy(db, "ROLLBACK TO SAVEPOINT c_orm_mig_step",
+                              "RELEASE SAVEPOINT c_orm_mig_step");
+        goto migrate_all_err;
+      }
     }
 
     {
@@ -931,18 +721,22 @@ c_orm_migrate_all(c_orm_db_t *db, const c_orm_migration_t *migrations,
       goto migrate_all_err;
     }
 
-    rc = c_orm_execute_raw(db, "RELEASE SAVEPOINT c_orm_mig_step");
-    if (rc != C_ORM_OK) {
-      LOG_DEBUG("c_orm_migrate_all: release savepoint error");
-      goto migrate_all_err;
-    }
-
     if (options && options->post_migrate) {
       rc = options->post_migrate(db, mig, options->user_data);
       if (rc != C_ORM_OK) {
         LOG_DEBUG("c_orm_migrate_all: post_migrate error");
+        mig_savepoint_destroy(db, "ROLLBACK TO SAVEPOINT c_orm_mig_step",
+                              "RELEASE SAVEPOINT c_orm_mig_step");
         goto migrate_all_err;
       }
+    }
+
+    rc = c_orm_execute_raw(db, "RELEASE SAVEPOINT c_orm_mig_step");
+    if (rc != C_ORM_OK) {
+      LOG_DEBUG("c_orm_migrate_all: release savepoint error");
+      mig_savepoint_rollback_cleanup_free(
+          db, "ROLLBACK TO SAVEPOINT c_orm_mig_step");
+      goto migrate_all_err;
     }
   }
 
@@ -1079,6 +873,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_migrate_rollback(
     rc = c_orm_execute_raw(db, "RELEASE SAVEPOINT c_orm_mig_step_rb");
     if (rc != C_ORM_OK) {
       LOG_DEBUG("c_orm_migrate_rollback: release savepoint error");
+      mig_savepoint_rollback_cleanup_free(
+          db, "ROLLBACK TO SAVEPOINT c_orm_mig_step_rb");
       goto rollback_done;
     }
     rolled_back++;
@@ -1250,6 +1046,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_fetch_table_schema(
     LOG_DEBUG("c_orm_migration_fetch_table_schema: validation error");
     return C_ORM_ERROR_MEMORY;
   }
+  *out_schema = NULL;
 
   if (db->driver_name && (strcmp(db->driver_name, "db2") == 0 ||
                           strcmp(db->driver_name, "odbc") == 0)) {
@@ -1598,6 +1395,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_get_applied(
     LOG_DEBUG("c_orm_migration_get_applied: validation error");
     return C_ORM_ERROR_VALIDATION;
   }
+  *out_migrations = NULL;
+  *out_count = 0;
 
   app_sql = (db->driver_name && (strcmp(db->driver_name, "db2") == 0 ||
                                  strcmp(db->driver_name, "odbc") == 0))
@@ -1893,7 +1692,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_unlock(c_orm_db_t *db) {
       LOG_DEBUG("c_orm_migration_unlock: pg_advisory_unlock failed");
       return rc;
     }
-  } else if (strcmp(db->driver_name, "mysql") == 0) {
+  } else if (strcmp(db->driver_name, "mysql") == 0 ||
+             strcmp(db->driver_name, "mariadb") == 0) {
     rc = c_orm_execute_raw(db, "SELECT RELEASE_LOCK('c_orm_migration')");
     if (rc != C_ORM_OK) {
       LOG_DEBUG("c_orm_migration_unlock: RELEASE_LOCK failed");

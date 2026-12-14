@@ -13,24 +13,17 @@ extern "C" {
 #include "c_orm_api.h"
 #include "c_orm_db.h"
 #include "c_orm_oauth2.h"
+#include "c_orm_fs.h"
 #include "c_orm_uuid.h"
 #include "c_orm_sqlite.h"
 #include "c_orm_postgres.h"
 #include "c_orm_mysql.h"
-#include "cfs/cfs.h"
 #define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
 #include "test_assert_zero_branch.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if !defined(_WIN32) && !defined(_MSC_VER)
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <unistd.h>
-#else
-#include <direct.h>
-#endif
 /* clang-format on */
 
 /**
@@ -452,7 +445,7 @@ TEST test_oauth2_crypto(void) {
     memset(&t_empty, 0, sizeof(t_empty));
     C_ORM_SETENV("C_ORM_TOKEN_FILE", "c_orm_env_tok.dat");
     ASSERT_EQ(C_ORM_OK, c_orm_store_token_secure(&t_empty));
-    remove("c_orm_env_tok.dat");
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("c_orm_env_tok.dat", NULL));
     C_ORM_UNSETENV("C_ORM_TOKEN_FILE");
   }
 
@@ -488,7 +481,7 @@ TEST test_oauth2_crypto(void) {
   ASSERT_EQ(C_ORM_ERROR_VALIDATION, c_orm_store_token_secure_at(&t, NULL));
   ASSERT_EQ(C_ORM_ERROR_VALIDATION, c_orm_store_token_secure_at(&t, ""));
   ASSERT_EQ(C_ORM_OK, c_orm_store_token_secure_at(&t, "c_orm_custom_tok.dat"));
-  remove("c_orm_custom_tok.dat");
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("c_orm_custom_tok.dat", NULL));
 
   c_orm_oauth2_get_current_timestamp(NULL);
   {
@@ -499,17 +492,10 @@ TEST test_oauth2_crypto(void) {
 
   /* file open error */
   {
-#if defined(_WIN32) || defined(_MSC_VER)
-    _mkdir("c_orm_token.dat");
-#else
-    mkdir("c_orm_token.dat", 0777);
-#endif
-    c_orm_store_token_secure(&t);
-#if defined(_WIN32) || defined(_MSC_VER)
-    _rmdir("c_orm_token.dat");
-#else
-    rmdir("c_orm_token.dat");
-#endif
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("c_orm_token.dat", NULL));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("c_orm_token.dat"));
+    ASSERT_NEQ(C_ORM_OK, c_orm_store_token_secure(&t));
+    ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("c_orm_token.dat", NULL));
   }
 
   PASS();
@@ -1011,26 +997,14 @@ TEST test_oauth2_crypto_fail_open(void) {
   static char c_mut_s24[] = "def";
 
   c_orm_oauth2_token_t t;
-  cfs_path p;
-  cfs_size_t rm_out = 0;
-  (void)p;
-  (void)rm_out;
   memset(&t, 0, sizeof(t));
   t.access_token = c_mut_s23;
   t.refresh_token = c_mut_s24;
 
-  remove("c_orm_token.dat");
-#if !defined(_WIN32)
-  mkdir("c_orm_token.dat", 0777);
-#else
-  _mkdir("c_orm_token.dat");
-#endif
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("c_orm_token.dat", NULL));
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("c_orm_token.dat"));
   ASSERT_NEQ(C_ORM_OK, c_orm_store_token_secure(&t));
-#if !defined(_WIN32)
-  rmdir("c_orm_token.dat");
-#else
-  _rmdir("c_orm_token.dat");
-#endif
+  ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("c_orm_token.dat", NULL));
 
   PASS();
 }

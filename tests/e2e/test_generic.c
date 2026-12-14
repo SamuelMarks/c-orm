@@ -287,6 +287,11 @@ TEST test_c_orm_alloc(void) {
   ASSERT_EQ(C_ORM_OK, c_orm_realloc(blk, 0, &blk));
   ASSERT_EQ(C_ORM_ERROR_MEMORY, c_orm_realloc(blk, 16, NULL));
   ASSERT_EQ(C_ORM_ERROR_MEMORY, c_orm_realloc(blk, (size_t)-1, &blk));
+  {
+    void *unaliased = (void *)1;
+    ASSERT_EQ(C_ORM_ERROR_MEMORY, c_orm_realloc(blk, (size_t)-1, &unaliased));
+    ASSERT_EQ(NULL, unaliased);
+  }
   ASSERT_EQ(C_ORM_OK, c_orm_system_free(blk));
   blk = NULL;
   ASSERT_EQ(C_ORM_ERROR_OVERFLOW, c_orm_system_calloc((size_t)-1, 2, &blk));
