@@ -48,8 +48,8 @@ if(C_ORM_BUILD_TESTS)
     if(EMSCRIPTEN)
         list(APPEND _e2e_link_opts
             -lidbfs.js
+            "SHELL:-s NODERAWFS=0"
             "SHELL:-s EXIT_RUNTIME=1"
-            "SHELL:-s USE_PTHREADS=1"
             "SHELL:-s STACK_SIZE=5MB"
             "SHELL:-s EMULATE_FUNCTION_POINTER_CASTS=1"
         )

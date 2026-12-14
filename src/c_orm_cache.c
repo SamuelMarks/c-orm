@@ -383,8 +383,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_mutex_unlock(void *lock) {
   }
 #ifdef C_ORM_TEST_ALLOCATOR
   if (c_orm_mock_cache_unlock_fail) {
-    int st = (int)c_orm_mutex_unlock_ptr((pthread_mutex_t *)lock);
-    return (c_orm_error_t)((int)C_ORM_ERROR_BUSY + (st * 0));
+    c_orm_error_t urc = c_orm_mutex_unlock_ptr((pthread_mutex_t *)lock);
+    return (c_orm_error_t)((urc == C_ORM_OK) * (int)C_ORM_ERROR_BUSY +
+                           (urc != C_ORM_OK) * (int)urc);
   }
   return c_orm_mutex_unlock_ptr((pthread_mutex_t *)lock);
 #else

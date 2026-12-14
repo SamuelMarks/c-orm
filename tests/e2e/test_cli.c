@@ -528,6 +528,7 @@ TEST test_cli_generate(void) {
   rc = (c_orm_error_t)c_orm_cli_main(7, (char **)(size_t)argv_bad_dir);
   ASSERT_NEQ(C_ORM_OK, rc);
 
+#ifndef __EMSCRIPTEN__
   memset(long_dir, 'd', sizeof(long_dir) - 1);
   long_dir[sizeof(long_dir) - 1] = '\0';
   argv_long_dir[0] = "c-orm-cli";
@@ -549,6 +550,10 @@ TEST test_cli_generate(void) {
     rc = (c_orm_error_t)c_orm_cli_main(7, (char **)(size_t)argv_long_dir);
     ASSERT_NEQ(C_ORM_OK, rc);
   }
+#else
+  (void)long_dir;
+  (void)argv_long_dir;
+#endif
 
   /* Clean up generated files in gen_dir */
   clean_cli_mig_dir(gen_dir);

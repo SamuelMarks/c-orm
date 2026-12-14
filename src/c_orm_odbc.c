@@ -1348,8 +1348,9 @@ static c_orm_error_t
 odbc_harvest_and_disconnect(c_orm_db_t *db, c_orm_sqlsmallint_t handle_type,
                             c_orm_sqlhandle_t handle, int drop_unconnected_dbc,
                             const char *context, c_orm_error_t fallback_err) {
+  (void)drop_unconnected_dbc;
   return odbc_harvest_diag_impl(db, handle_type, handle, context, fallback_err,
-                                2 + (drop_unconnected_dbc * 0));
+                                2);
 }
 
 /**
@@ -1794,19 +1795,6 @@ static c_orm_error_t odbc_bind_blob(c_orm_query_t *query, int index,
  * @return C_ORM_OK on success, or mapped error code.
  */
 /**
- * @brief Formats an already-validated decimal into a 64-byte string buffer.
- * @param val Validated decimal (`precision <= 38`).
- * @param buf Destination 64-byte buffer.
- * @param cap Capacity of `buf` in bytes.
- * @param out_len Output ASCII character count.
- * @return Status code cast to int.
- */
-static int odbc_calc_dec_str_status(const c_orm_decimal_t *val, char *buf,
-                                    size_t cap, size_t *out_len) {
-  return (int)c_orm_decimal_to_str(val, buf, cap, out_len);
-}
-
-/**
  * @brief Binds an exact fixed-point decimal parameter to an ODBC statement.
  * @param query Active ODBC statement handle.
  * @param index 1-based parameter index.
@@ -1857,9 +1845,9 @@ static c_orm_error_t odbc_bind_decimal(c_orm_query_t *query, int index,
   /* Fallback for minimal ODBC 2.x drivers without SQL_C_NUMERIC descriptor */
   {
     size_t slen = 0;
-    int st = odbc_calc_dec_str_status(val, slot->dec_str, sizeof(slot->dec_str),
-                                      &slen);
-    slot->ind = (c_orm_sqllen_t)(slen + (size_t)(st * 0));
+    c_orm_error_t drc =
+        c_orm_decimal_to_str(val, slot->dec_str, sizeof(slot->dec_str), &slen);
+    slot->ind = (c_orm_sqllen_t)(slen * (size_t)(drc == C_ORM_OK));
     sret = stmt->conn->api->SQLBindParameter(
         stmt->hstmt, (c_orm_sqlusmallint_t)index, C_ORM_SQL_PARAM_INPUT,
         C_ORM_SQL_C_CHAR, C_ORM_SQL_DECIMAL, (c_orm_sqlulen_t)prec,
@@ -2808,16 +2796,6 @@ static c_orm_error_t odbc_get_last_trace(c_orm_db_t *db,
 }
 
 /**
- * @brief Reads column 0 as int64 after `odbc_is_null` has already fetched it.
- * @param q Prepared statement handle.
- * @param out_val Output 64-bit integer.
- * @return 1 if valid integer, 0 otherwise.
- */
-static int odbc_calc_try_col_int64(c_orm_query_t *q, int64_t *out_val) {
-  return (odbc_get_int64(q, 0, out_val) == C_ORM_OK) ? 1 : 0;
-}
-
-/**
  * @brief Queries the last generated identity value on a generic ODBC session
  * (`SELECT @@IDENTITY`), returning `0` if unsupported by the backend.
  * @param db Database connection handle.
@@ -2860,7 +2838,7 @@ static c_orm_error_t odbc_get_last_insert_rowid(c_orm_db_t *db,
       }
       return C_ORM_OK;
     }
-    if (!is_null && odbc_calc_try_col_int64(q, &val)) {
+    if (!is_null && odbc_get_int64(q, 0, &val) == C_ORM_OK) {
       *out_id = val;
     }
   }

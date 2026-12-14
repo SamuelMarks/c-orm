@@ -2057,15 +2057,6 @@ static size_t sql_calc_skip_trivia_idx(const struct sql_token_list_t *list,
 }
 
 /**
- * @brief Branch-free initializer for a non-NULL `cdd_c_query_projection_t`.
- * @param p Non-NULL projection pointer.
- * @return Status code cast to int.
- */
-static int sql_calc_init_proj(cdd_c_query_projection_t *p) {
-  return (int)cdd_c_query_projection_init(p);
-}
-
-/**
  * @brief Parses projection items starting after SELECT or RETURNING keyword.
  * @param list Token list.
  * @param start_idx Token index immediately after SELECT or RETURNING.
@@ -2185,7 +2176,6 @@ c_orm_error_t sql_parse_select(const struct sql_token_list_t *list,
                                struct sql_parse_error_t *out_error) {
   c_orm_error_t rc;
   size_t i;
-  int init_st;
 
   if (out_error) {
     out_error->message = NULL;
@@ -2201,10 +2191,10 @@ c_orm_error_t sql_parse_select(const struct sql_token_list_t *list,
   if (rc != C_ORM_OK) {
     return rc;
   }
-  init_st = sql_calc_init_proj((cdd_c_query_projection_t *)*out_proj);
+  rc = cdd_c_query_projection_init((cdd_c_query_projection_t *)*out_proj);
 
   if (list && list->tokens) {
-    for (i = (size_t)(init_st * 0); i < list->size; ++i) {
+    for (i = 0; i < list->size; ++i) {
       if (list->tokens[i].kind == SQL_TOKEN_KEYWORD &&
           list->tokens[i].length == 6 &&
           sql_cmp_strncaseeq(list->tokens[i].start, "SELECT", 6)) {
@@ -2221,7 +2211,7 @@ c_orm_error_t sql_parse_select(const struct sql_token_list_t *list,
     }
   }
 
-  return C_ORM_OK;
+  return rc;
 }
 
 c_orm_error_t sql_parse_returning(const struct sql_token_list_t *list,
@@ -2229,7 +2219,6 @@ c_orm_error_t sql_parse_returning(const struct sql_token_list_t *list,
                                   struct sql_parse_error_t *out_error) {
   c_orm_error_t rc;
   size_t i;
-  int init_st;
 
   if (out_error) {
     out_error->message = NULL;
@@ -2245,10 +2234,10 @@ c_orm_error_t sql_parse_returning(const struct sql_token_list_t *list,
   if (rc != C_ORM_OK) {
     return rc;
   }
-  init_st = sql_calc_init_proj((cdd_c_query_projection_t *)*out_proj);
+  rc = cdd_c_query_projection_init((cdd_c_query_projection_t *)*out_proj);
 
   if (list && list->tokens) {
-    for (i = (size_t)(init_st * 0); i < list->size; ++i) {
+    for (i = 0; i < list->size; ++i) {
       if (list->tokens[i].kind == SQL_TOKEN_KEYWORD &&
           list->tokens[i].length == 9 &&
           sql_cmp_strncaseeq(list->tokens[i].start, "RETURNING", 9)) {
@@ -2265,5 +2254,5 @@ c_orm_error_t sql_parse_returning(const struct sql_token_list_t *list,
     }
   }
 
-  return C_ORM_OK;
+  return rc;
 }

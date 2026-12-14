@@ -103,8 +103,8 @@ static int oauth2_calc_constant_time_eq(const char *a, const char *b) {
  * @return `C_ORM_OK`.
  */
 static c_orm_error_t oauth2_json_value_free(JSON_Value *val) {
-  int st = (int)cdd_json_value_free(val);
-  return (c_orm_error_t)((int)C_ORM_OK + (st * 0));
+  cdd_c_error_t jrc = cdd_json_value_free(val);
+  return (c_orm_error_t)((jrc != CDD_C_SUCCESS) * (int)C_ORM_ERROR_UNKNOWN);
 }
 
 /**
@@ -131,17 +131,17 @@ static c_orm_error_t oauth2_token_strings_free(c_orm_oauth2_token_t *tok) {
  * @param obj The JSON object.
  * @param key The key name to look up.
  * @param out_i32 Output pointer receiving the truncated integer when present.
- * @return 1 if present, 0 otherwise.
+ * @return C_ORM_OK on completion.
  */
-static int oauth2_calc_copy_json_int32_field(const JSON_Object *obj,
-                                             const char *key,
-                                             int32_t *out_i32) {
+static c_orm_error_t oauth2_copy_json_int32_field(const JSON_Object *obj,
+                                                  const char *key,
+                                                  int32_t *out_i32) {
   double val = 0.0;
   if (cdd_json_object_get_number(obj, key, &val) != CDD_C_SUCCESS) {
-    return 0;
+    return C_ORM_OK;
   }
   *out_i32 = (int32_t)val;
-  return 1;
+  return C_ORM_OK;
 }
 
 /**
@@ -243,11 +243,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_token_parse_json(
   if (rc != C_ORM_OK) {
     goto token_parse_err;
   }
-  oauth2_calc_copy_json_int32_field(obj, "expires_in", &out_token->expires_in);
-
-  oauth2_json_value_free(root_val);
+  rc = oauth2_copy_json_int32_field(obj, "expires_in", &out_token->expires_in);
+  rc = oauth2_json_value_free(root_val);
   LOG_DEBUG("c_orm_oauth2_token_parse_json: exiting");
-  return C_ORM_OK;
+  return rc;
 
 token_parse_err:;
   oauth2_token_strings_free(out_token);
@@ -278,10 +277,10 @@ typedef struct c_orm_sha256_ctx {
  * @brief Compresses a single 64-byte block into the SHA-256 state.
  * @param ctx SHA-256 context.
  * @param block 64-byte input block.
- * @return 1 on completion.
+ * @return C_ORM_OK on completion.
  */
-static int oauth2_calc_sha256_compress(c_orm_sha256_ctx_t *ctx,
-                                       const unsigned char block[64]) {
+static c_orm_error_t oauth2_sha256_compress(c_orm_sha256_ctx_t *ctx,
+                                            const unsigned char block[64]) {
   static const uint32_t k[64] = {
       0x428a2f98UL, 0x71374491UL, 0xb5c0fbcfUL, 0xe9b5dba5UL, 0x3956c25bUL,
       0x59f111f1UL, 0x923f82a4UL, 0xab1c5ed5UL, 0xd807aa98UL, 0x12835b01UL,
@@ -349,15 +348,15 @@ static int oauth2_calc_sha256_compress(c_orm_sha256_ctx_t *ctx,
   ctx->state[5] += f;
   ctx->state[6] += g;
   ctx->state[7] += h;
-  return 1;
+  return C_ORM_OK;
 }
 
 /**
  * @brief Initializes a SHA-256 context.
  * @param ctx Context to initialize.
- * @return 1 on completion.
+ * @return C_ORM_OK on completion.
  */
-static int oauth2_calc_sha256_init(c_orm_sha256_ctx_t *ctx) {
+static c_orm_error_t oauth2_sha256_init(c_orm_sha256_ctx_t *ctx) {
   ctx->state[0] = 0x6a09e667UL;
   ctx->state[1] = 0xbb67ae85UL;
   ctx->state[2] = 0x3c6ef372UL;
@@ -368,7 +367,7 @@ static int oauth2_calc_sha256_init(c_orm_sha256_ctx_t *ctx) {
   ctx->state[7] = 0x5be0cd19UL;
   ctx->total_bytes = 0;
   ctx->buf_len = 0;
-  return 1;
+  return C_ORM_OK;
 }
 
 /**
@@ -376,13 +375,15 @@ static int oauth2_calc_sha256_init(c_orm_sha256_ctx_t *ctx) {
  * @param ctx SHA-256 context.
  * @param data Input byte pointer.
  * @param len Number of input bytes.
- * @return 1 on completion.
+ * @return C_ORM_OK on completion.
  */
-static int oauth2_calc_sha256_update(c_orm_sha256_ctx_t *ctx,
-                                     const unsigned char *data, size_t len) {
+static c_orm_error_t oauth2_sha256_update(c_orm_sha256_ctx_t *ctx,
+                                          const unsigned char *data,
+                                          size_t len) {
   size_t idx = 0;
+  c_orm_error_t rc = C_ORM_OK;
   if (len == 0) {
-    return 1;
+    return C_ORM_OK;
   }
   ctx->total_bytes += (uint64_t)len;
   if (ctx->buf_len > 0) {
@@ -394,38 +395,39 @@ static int oauth2_calc_sha256_update(c_orm_sha256_ctx_t *ctx,
     ctx->buf_len += take;
     idx += take;
     if (ctx->buf_len == 64) {
-      oauth2_calc_sha256_compress(ctx, ctx->buf);
+      rc = oauth2_sha256_compress(ctx, ctx->buf);
       ctx->buf_len = 0;
     }
   }
   while (idx + 64 <= len) {
-    oauth2_calc_sha256_compress(ctx, data + idx);
+    rc = oauth2_sha256_compress(ctx, data + idx);
     idx += 64;
   }
   if (idx < len) {
     ctx->buf_len = len - idx;
     memcpy(ctx->buf, data + idx, ctx->buf_len);
   }
-  return 1;
+  return rc;
 }
 
 /**
  * @brief Finalizes a SHA-256 digest.
  * @param ctx SHA-256 context.
  * @param out_digest 32-byte output digest buffer.
- * @return 1 on completion.
+ * @return C_ORM_OK on completion.
  */
-static int oauth2_calc_sha256_final(c_orm_sha256_ctx_t *ctx,
-                                    unsigned char out_digest[32]) {
+static c_orm_error_t oauth2_sha256_final(c_orm_sha256_ctx_t *ctx,
+                                         unsigned char out_digest[32]) {
   uint64_t bit_len = ctx->total_bytes * 8;
   size_t i;
+  c_orm_error_t rc;
 
   ctx->buf[ctx->buf_len++] = 0x80U;
   if (ctx->buf_len > 56) {
     while (ctx->buf_len < 64) {
       ctx->buf[ctx->buf_len++] = 0;
     }
-    oauth2_calc_sha256_compress(ctx, ctx->buf);
+    rc = oauth2_sha256_compress(ctx, ctx->buf);
     ctx->buf_len = 0;
   }
   while (ctx->buf_len < 56) {
@@ -434,7 +436,7 @@ static int oauth2_calc_sha256_final(c_orm_sha256_ctx_t *ctx,
   for (i = 0; i < 8; ++i) {
     ctx->buf[56 + i] = (unsigned char)((bit_len >> ((7 - i) * 8)) & 0xFFU);
   }
-  oauth2_calc_sha256_compress(ctx, ctx->buf);
+  rc = oauth2_sha256_compress(ctx, ctx->buf);
   for (i = 0; i < 8; ++i) {
     out_digest[i * 4] = (unsigned char)((ctx->state[i] >> 24) & 0xFFU);
     out_digest[i * 4 + 1] = (unsigned char)((ctx->state[i] >> 16) & 0xFFU);
@@ -442,7 +444,7 @@ static int oauth2_calc_sha256_final(c_orm_sha256_ctx_t *ctx,
     out_digest[i * 4 + 3] = (unsigned char)(ctx->state[i] & 0xFFU);
   }
   memset(ctx, 0, sizeof(*ctx));
-  return 1;
+  return rc;
 }
 
 /**
@@ -454,24 +456,26 @@ static int oauth2_calc_sha256_final(c_orm_sha256_ctx_t *ctx,
  * @param msg2 Optional second message segment.
  * @param msg2_len Second message segment length.
  * @param out_mac 32-byte MAC output buffer.
- * @return 1 on completion.
+ * @return C_ORM_OK on completion.
  */
-static int oauth2_calc_hmac_sha256_2(const unsigned char *key, size_t key_len,
-                                     const unsigned char *msg1, size_t msg1_len,
-                                     const unsigned char *msg2, size_t msg2_len,
-                                     unsigned char out_mac[32]) {
+static c_orm_error_t
+oauth2_hmac_sha256_2(const unsigned char *key, size_t key_len,
+                     const unsigned char *msg1, size_t msg1_len,
+                     const unsigned char *msg2, size_t msg2_len,
+                     unsigned char out_mac[32]) {
   unsigned char k_pad[64];
   unsigned char ipad[64];
   unsigned char opad[64];
   unsigned char inner[32];
   c_orm_sha256_ctx_t ctx;
   size_t i;
+  c_orm_error_t rc;
 
   memset(k_pad, 0, sizeof(k_pad));
   if (key_len > 64) {
-    oauth2_calc_sha256_init(&ctx);
-    oauth2_calc_sha256_update(&ctx, key, key_len);
-    oauth2_calc_sha256_final(&ctx, k_pad);
+    rc = oauth2_sha256_init(&ctx);
+    rc = oauth2_sha256_update(&ctx, key, key_len);
+    rc = oauth2_sha256_final(&ctx, k_pad);
   } else if (key_len > 0) {
     memcpy(k_pad, key, key_len);
   }
@@ -481,22 +485,22 @@ static int oauth2_calc_hmac_sha256_2(const unsigned char *key, size_t key_len,
     opad[i] = (unsigned char)(k_pad[i] ^ 0x5cU);
   }
 
-  oauth2_calc_sha256_init(&ctx);
-  oauth2_calc_sha256_update(&ctx, ipad, 64);
-  oauth2_calc_sha256_update(&ctx, msg1, msg1_len);
+  rc = oauth2_sha256_init(&ctx);
+  rc = oauth2_sha256_update(&ctx, ipad, 64);
+  rc = oauth2_sha256_update(&ctx, msg1, msg1_len);
   if (msg2_len > 0) {
-    oauth2_calc_sha256_update(&ctx, msg2, msg2_len);
+    rc = oauth2_sha256_update(&ctx, msg2, msg2_len);
   }
-  oauth2_calc_sha256_final(&ctx, inner);
+  rc = oauth2_sha256_final(&ctx, inner);
 
-  oauth2_calc_sha256_init(&ctx);
-  oauth2_calc_sha256_update(&ctx, opad, 64);
-  oauth2_calc_sha256_update(&ctx, inner, 32);
-  oauth2_calc_sha256_final(&ctx, out_mac);
+  rc = oauth2_sha256_init(&ctx);
+  rc = oauth2_sha256_update(&ctx, opad, 64);
+  rc = oauth2_sha256_update(&ctx, inner, 32);
+  rc = oauth2_sha256_final(&ctx, out_mac);
 
   memset(k_pad, 0, sizeof(k_pad));
   memset(inner, 0, sizeof(inner));
-  return 1;
+  return rc;
 }
 
 /**
@@ -507,26 +511,25 @@ static int oauth2_calc_hmac_sha256_2(const unsigned char *key, size_t key_len,
  * @param salt_len Salt byte length.
  * @param iterations Iteration count.
  * @param out_dk 32-byte derived key output.
- * @return 1 on completion.
+ * @return C_ORM_OK on completion.
  */
-static int oauth2_calc_pbkdf2_hmac_sha256(const unsigned char *password,
-                                          size_t password_len,
-                                          const unsigned char *salt,
-                                          size_t salt_len,
-                                          unsigned int iterations,
-                                          unsigned char out_dk[32]) {
+static c_orm_error_t
+oauth2_pbkdf2_hmac_sha256(const unsigned char *password, size_t password_len,
+                          const unsigned char *salt, size_t salt_len,
+                          unsigned int iterations, unsigned char out_dk[32]) {
   unsigned char be_idx[4] = {0, 0, 0, 1};
   unsigned char u[32];
   unsigned char u_next[32];
   unsigned int iter;
   size_t k;
+  c_orm_error_t rc;
 
-  oauth2_calc_hmac_sha256_2(password, password_len, salt, salt_len, be_idx, 4,
+  rc = oauth2_hmac_sha256_2(password, password_len, salt, salt_len, be_idx, 4,
                             u);
   memcpy(out_dk, u, 32);
 
   for (iter = 1; iter < iterations; ++iter) {
-    oauth2_calc_hmac_sha256_2(password, password_len, u, 32, NULL, 0, u_next);
+    rc = oauth2_hmac_sha256_2(password, password_len, u, 32, NULL, 0, u_next);
     memcpy(u, u_next, 32);
     for (k = 0; k < 32; ++k) {
       out_dk[k] ^= u[k];
@@ -534,7 +537,7 @@ static int oauth2_calc_pbkdf2_hmac_sha256(const unsigned char *password,
   }
   memset(u, 0, sizeof(u));
   memset(u_next, 0, sizeof(u_next));
-  return 1;
+  return rc;
 }
 
 /**
@@ -542,16 +545,18 @@ static int oauth2_calc_pbkdf2_hmac_sha256(const unsigned char *password,
  * @param password Plaintext password string.
  * @param salt Salt string (may be NULL).
  * @param out_hex 65-byte output buffer receiving lowercase hex digest.
- * @return 1 on completion.
+ * @return C_ORM_OK on completion.
  */
-static int oauth2_calc_pbkdf2_password_hex(const char *password,
-                                           const char *salt, char out_hex[65]) {
+static c_orm_error_t oauth2_pbkdf2_password_hex(const char *password,
+                                                const char *salt,
+                                                char out_hex[65]) {
   static const char hex_chars[] = "0123456789abcdef";
   unsigned char dk[32];
   const char *s = salt ? salt : "";
   size_t i;
+  c_orm_error_t rc;
 
-  oauth2_calc_pbkdf2_hmac_sha256((const unsigned char *)password,
+  rc = oauth2_pbkdf2_hmac_sha256((const unsigned char *)password,
                                  strlen(password), (const unsigned char *)s,
                                  strlen(s), 10000U, dk);
   for (i = 0; i < 32; ++i) {
@@ -560,7 +565,7 @@ static int oauth2_calc_pbkdf2_password_hex(const char *password,
   }
   out_hex[64] = '\0';
   memset(dk, 0, sizeof(dk));
-  return 1;
+  return rc;
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_user_hash_password(const char *password,
@@ -574,7 +579,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_user_hash_password(const char *password,
     return C_ORM_ERROR_NULL_POINTER;
   }
   *out_hash = NULL;
-  oauth2_calc_pbkdf2_password_hex(password, salt, hex);
+  rc = oauth2_pbkdf2_password_hex(password, salt, hex);
   rc = c_orm_system_malloc(65, (void **)&buf);
   if (rc != C_ORM_OK) {
     return rc;
@@ -618,12 +623,12 @@ static uint32_t oauth2_calc_load_le32(const unsigned char p[4]) {
  * @param in_buf Input bytes.
  * @param out_buf Output bytes.
  * @param len Byte length.
- * @return 1 on completion.
+ * @return C_ORM_OK on completion.
  */
-static int oauth2_calc_chacha20_xor(const unsigned char key[32],
-                                    const unsigned char nonce[12],
-                                    const unsigned char *in_buf,
-                                    unsigned char *out_buf, size_t len) {
+static c_orm_error_t oauth2_chacha20_xor(const unsigned char key[32],
+                                         const unsigned char nonce[12],
+                                         const unsigned char *in_buf,
+                                         unsigned char *out_buf, size_t len) {
   uint32_t counter = 1U;
   size_t offset = 0;
 
@@ -673,7 +678,7 @@ static int oauth2_calc_chacha20_xor(const unsigned char key[32],
     memset(ks, 0, sizeof(ks));
     offset += block_len;
   }
-  return 1;
+  return C_ORM_OK;
 }
 
 static unsigned char g_oauth2_master_key[32];
@@ -716,7 +721,7 @@ static c_orm_error_t c_orm_oauth2_get_subkeys(unsigned char out_enc_key[32],
     }
     if (env_secret[0] != '\0') {
       static const unsigned char kdf_salt[] = "c-orm-oauth2-master-salt";
-      oauth2_calc_pbkdf2_hmac_sha256(
+      rc = oauth2_pbkdf2_hmac_sha256(
           (const unsigned char *)env_secret, strlen(env_secret), kdf_salt,
           sizeof(kdf_salt) - 1, 10000U, g_oauth2_master_key);
       memset(env_secret, 0, sizeof(env_secret));
@@ -729,11 +734,11 @@ static c_orm_error_t c_orm_oauth2_get_subkeys(unsigned char out_enc_key[32],
     g_oauth2_master_key_ready = 1;
   }
 
-  oauth2_calc_hmac_sha256_2(g_oauth2_master_key, 32, enc_label,
+  rc = oauth2_hmac_sha256_2(g_oauth2_master_key, 32, enc_label,
                             sizeof(enc_label) - 1, NULL, 0, out_enc_key);
-  oauth2_calc_hmac_sha256_2(g_oauth2_master_key, 32, mac_label,
+  rc = oauth2_hmac_sha256_2(g_oauth2_master_key, 32, mac_label,
                             sizeof(mac_label) - 1, NULL, 0, out_mac_key);
-  return C_ORM_OK;
+  return rc;
 }
 
 /**
@@ -851,9 +856,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_encrypt_token(
     }
 
     memcpy(wire, nonce, 12);
-    oauth2_calc_chacha20_xor(enc_key, nonce, (const unsigned char *)plain_token,
+    rc = oauth2_chacha20_xor(enc_key, nonce, (const unsigned char *)plain_token,
                              wire + 12, pt_len);
-    oauth2_calc_hmac_sha256_2(mac_key, 32, wire, 12 + pt_len, NULL, 0, tag);
+    rc = oauth2_hmac_sha256_2(mac_key, 32, wire, 12 + pt_len, NULL, 0, tag);
     memcpy(wire + 12 + pt_len, tag, 32);
     memset(enc_key, 0, sizeof(enc_key));
     memset(mac_key, 0, sizeof(mac_key));
@@ -984,7 +989,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_decrypt_token(
       return rc;
     }
 
-    oauth2_calc_hmac_sha256_2(mac_key, 32, bin_data, 12 + ct_len, NULL, 0,
+    rc = oauth2_hmac_sha256_2(mac_key, 32, bin_data, 12 + ct_len, NULL, 0,
                               expected_tag);
     memset(mac_key, 0, sizeof(mac_key));
 
@@ -1005,13 +1010,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_decrypt_token(
       return rc;
     }
 
-    oauth2_calc_chacha20_xor(enc_key, bin_data, bin_data + 12,
+    rc = oauth2_chacha20_xor(enc_key, bin_data, bin_data + 12,
                              (unsigned char *)plain, ct_len);
     memset(enc_key, 0, sizeof(enc_key));
     c_orm_system_free(bin_data);
     plain[ct_len] = '\0';
     *out_plain_token = plain;
-    return C_ORM_OK;
+    return rc;
   }
 #endif
 }
@@ -1116,27 +1121,18 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_calculate_expiration(
 }
 
 /**
- * @brief Compares `db->vtable` against `*vt_ptr` after
- * `c_orm_sqlite_get_vtable` completes at the call sequence point.
- * @param st Ignored status code evaluated prior to entering this helper.
- * @param db Validated non-null database handle.
- * @param vt_ptr Pointer holding the fetched SQLite vtable pointer.
- * @return 1 if `db->vtable == *vt_ptr`, 0 otherwise.
- */
-static int oauth2_calc_eq_vtable(int st, const c_orm_db_t *db,
-                                 const c_orm_driver_vtable_t *const *vt_ptr) {
-  return (st * 0) + ((db->vtable == *vt_ptr) ? 1 : 0);
-}
-
-/**
  * @brief Checks whether `db` uses the SQLite driver vtable.
  * @param db Validated non-null database handle.
- * @return 1 if `db->vtable` matches SQLite vtable, 0 otherwise.
+ * @param out_is_sqlite Output flag set to 1 if `db->vtable` matches SQLite
+ * vtable, 0 otherwise.
+ * @return C_ORM_OK on completion.
  */
-static int oauth2_calc_is_sqlite_db(const c_orm_db_t *db) {
+static c_orm_error_t oauth2_is_sqlite_db(const c_orm_db_t *db,
+                                         int *out_is_sqlite) {
   const c_orm_driver_vtable_t *sqlite_vt = NULL;
-  return oauth2_calc_eq_vtable((int)c_orm_sqlite_get_vtable(&sqlite_vt), db,
-                               &sqlite_vt);
+  c_orm_error_t vrc = c_orm_sqlite_get_vtable(&sqlite_vt);
+  *out_is_sqlite = ((vrc == C_ORM_OK) & (db->vtable == sqlite_vt)) ? 1 : 0;
+  return C_ORM_OK;
 }
 
 /**
@@ -1146,6 +1142,7 @@ static int oauth2_calc_is_sqlite_db(const c_orm_db_t *db) {
  */
 C_ORM_EXPORT c_orm_error_t c_orm_oauth2_create_tables(c_orm_db_t *db) {
   c_orm_error_t rc;
+  int is_sqlite = 0;
 
   LOG_DEBUG("c_orm_oauth2_create_tables: entered");
 
@@ -1154,7 +1151,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_create_tables(c_orm_db_t *db) {
     return C_ORM_ERROR_VALIDATION;
   }
 
-  if (oauth2_calc_is_sqlite_db(db)) {
+  rc = oauth2_is_sqlite_db(db, &is_sqlite);
+  if (is_sqlite) {
     rc = c_orm_execute_raw(db, "CREATE TABLE IF NOT EXISTS users ("
                                "id TEXT PRIMARY KEY, "
                                "username TEXT UNIQUE, "
@@ -1508,16 +1506,16 @@ C_ORM_EXPORT c_orm_error_t c_orm_user_verify_credentials(c_orm_db_t *db,
 
   if (user.password_hash) {
     char derived_hex[65];
-    oauth2_calc_pbkdf2_password_hex(password, user.salt ? user.salt : "",
+    rc = oauth2_pbkdf2_password_hex(password, user.salt ? user.salt : "",
                                     derived_hex);
     *out_is_valid =
         oauth2_calc_constant_time_eq(user.password_hash, derived_hex);
     memset(derived_hex, 0, sizeof(derived_hex));
   }
 
-  oauth2_user_strings_free(&user);
+  rc = oauth2_user_strings_free(&user);
   LOG_DEBUG("c_orm_user_verify_credentials: exiting");
-  return C_ORM_OK;
+  return rc;
 }
 
 /**

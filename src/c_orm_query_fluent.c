@@ -2345,9 +2345,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_query_new(c_orm_ast_query_t **out_query) {
 
   rc = c_orm_arena_new(&q->arena);
   if (rc != C_ORM_OK) {
-    int free_st = (int)c_orm_system_free(q);
+    c_orm_error_t frc = c_orm_system_free(q);
     LOG_DEBUG("c_orm_query_new: arena OOM");
-    return (c_orm_error_t)((int)rc + (free_st * 0));
+    return (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                           (rc == C_ORM_OK) * (int)frc);
   }
 
   q->ast_head = NULL;

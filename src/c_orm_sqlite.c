@@ -492,17 +492,20 @@ struct sqlite_query_data {
 };
 
 /**
- * @brief Records the active SQLite error message onto `db->driver_data`.
+ * @brief Records the active SQLite error message onto `db->driver_data` and
+ * returns `err_code`.
  *
  * @param db Database context with valid `sqlite_db_data`.
- * @return 0 after copying bounded diagnostic string.
+ * @param err_code Error code to return after copying diagnostic string.
+ * @return `err_code`.
  */
-static int sqlite_calc_set_error(c_orm_db_t *db) {
+static c_orm_error_t sqlite_record_error(c_orm_db_t *db,
+                                         c_orm_error_t err_code) {
   struct sqlite_db_data *data;
   size_t len;
   const char *sqlite_err;
 
-  LOG_DEBUG("sqlite_calc_set_error: entry");
+  LOG_DEBUG("sqlite_record_error: entry");
   data = (struct sqlite_db_data *)db->driver_data;
   sqlite_err = sqlite3_errmsg(data->db);
   len = strlen(sqlite_err);
@@ -511,8 +514,8 @@ static int sqlite_calc_set_error(c_orm_db_t *db) {
   }
   memcpy(data->last_error, sqlite_err, len);
   data->last_error[len] = '\0';
-  LOG_DEBUG("sqlite_calc_set_error: exit");
-  return 0;
+  LOG_DEBUG("sqlite_record_error: exit");
+  return err_code;
 }
 
 /**
@@ -633,12 +636,10 @@ static c_orm_error_t sqlite_prepare(c_orm_db_t *db, const char *sql,
   if (sqlite3_prepare_v2(db_data->db, sql, -1, &q_data->stmt, NULL) !=
           SQLITE_OK ||
       !q_data->stmt) {
-    int st;
     c_orm_system_free(q_data);
     c_orm_system_free(stmt_handle);
-    st = sqlite_calc_set_error(db);
     LOG_DEBUG("sqlite_prepare: prepare failed");
-    return (c_orm_error_t)((int)C_ORM_ERROR_SQL + (st * 0));
+    return sqlite_record_error(db, C_ORM_ERROR_SQL);
   }
 
   q_data->db = db;
@@ -669,8 +670,8 @@ static c_orm_error_t sqlite_bind_int32(c_orm_query_t *query, int index,
 
   s_rc = sqlite3_bind_int(((sqlite_stmt_t *)query)->data->stmt, index, val);
   if (s_rc != SQLITE_OK) {
-    int st = sqlite_calc_set_error(((sqlite_stmt_t *)query)->data->db);
-    return (c_orm_error_t)((int)C_ORM_ERROR_BIND + (st * 0));
+    return sqlite_record_error(((sqlite_stmt_t *)query)->data->db,
+                               C_ORM_ERROR_BIND);
   }
   LOG_DEBUG("sqlite_bind_int32: exit");
   return C_ORM_OK;
@@ -695,8 +696,8 @@ static c_orm_error_t sqlite_bind_int64(c_orm_query_t *query, int index,
   }
   s_rc = sqlite3_bind_int64(((sqlite_stmt_t *)query)->data->stmt, index, val);
   if (s_rc != SQLITE_OK) {
-    int st = sqlite_calc_set_error(((sqlite_stmt_t *)query)->data->db);
-    return (c_orm_error_t)((int)C_ORM_ERROR_BIND + (st * 0));
+    return sqlite_record_error(((sqlite_stmt_t *)query)->data->db,
+                               C_ORM_ERROR_BIND);
   }
   LOG_DEBUG("sqlite_bind_int64: exit");
   return C_ORM_OK;
@@ -721,9 +722,9 @@ static c_orm_error_t sqlite_bind_double(c_orm_query_t *query, int index,
   }
   s_rc = sqlite3_bind_double(((sqlite_stmt_t *)query)->data->stmt, index, val);
   if (s_rc != SQLITE_OK) {
-    int st = sqlite_calc_set_error(((sqlite_stmt_t *)query)->data->db);
     LOG_DEBUG("sqlite_bind_double: bind failed");
-    return (c_orm_error_t)((int)C_ORM_ERROR_BIND + (st * 0));
+    return sqlite_record_error(((sqlite_stmt_t *)query)->data->db,
+                               C_ORM_ERROR_BIND);
   }
   LOG_DEBUG("sqlite_bind_double: exit");
   return C_ORM_OK;
@@ -749,9 +750,9 @@ static c_orm_error_t sqlite_bind_string(c_orm_query_t *query, int index,
   s_rc = sqlite3_bind_text(((sqlite_stmt_t *)query)->data->stmt, index, val, -1,
                            SQLITE_TRANSIENT);
   if (s_rc != SQLITE_OK) {
-    int st = sqlite_calc_set_error(((sqlite_stmt_t *)query)->data->db);
     LOG_DEBUG("sqlite_bind_string: bind failed");
-    return (c_orm_error_t)((int)C_ORM_ERROR_BIND + (st * 0));
+    return sqlite_record_error(((sqlite_stmt_t *)query)->data->db,
+                               C_ORM_ERROR_BIND);
   }
   LOG_DEBUG("sqlite_bind_string: exit");
   return C_ORM_OK;
@@ -778,9 +779,9 @@ static c_orm_error_t sqlite_bind_blob(c_orm_query_t *query, int index,
   s_rc = sqlite3_bind_blob(((sqlite_stmt_t *)query)->data->stmt, index, val,
                            (int)size, SQLITE_TRANSIENT);
   if (s_rc != SQLITE_OK) {
-    int st = sqlite_calc_set_error(((sqlite_stmt_t *)query)->data->db);
     LOG_DEBUG("sqlite_bind_blob: bind failed");
-    return (c_orm_error_t)((int)C_ORM_ERROR_BIND + (st * 0));
+    return sqlite_record_error(((sqlite_stmt_t *)query)->data->db,
+                               C_ORM_ERROR_BIND);
   }
   LOG_DEBUG("sqlite_bind_blob: exit");
   return C_ORM_OK;
@@ -803,9 +804,9 @@ static c_orm_error_t sqlite_bind_null(c_orm_query_t *query, int index) {
   }
   s_rc = sqlite3_bind_null(((sqlite_stmt_t *)query)->data->stmt, index);
   if (s_rc != SQLITE_OK) {
-    int st = sqlite_calc_set_error(((sqlite_stmt_t *)query)->data->db);
     LOG_DEBUG("sqlite_bind_null: bind failed");
-    return (c_orm_error_t)((int)C_ORM_ERROR_BIND + (st * 0));
+    return sqlite_record_error(((sqlite_stmt_t *)query)->data->db,
+                               C_ORM_ERROR_BIND);
   }
   LOG_DEBUG("sqlite_bind_null: exit");
   return C_ORM_OK;
@@ -904,11 +905,9 @@ static c_orm_error_t sqlite_step(c_orm_query_t *query, int *out_has_row) {
     return (c_orm_error_t)rc;
   }
 
-  {
-    int st = sqlite_calc_set_error(((sqlite_stmt_t *)query)->data->db);
-    LOG_DEBUG("sqlite_step: step failed");
-    return (c_orm_error_t)((int)C_ORM_ERROR_STEP + (st * 0));
-  }
+  LOG_DEBUG("sqlite_step: step failed");
+  return sqlite_record_error(((sqlite_stmt_t *)query)->data->db,
+                             C_ORM_ERROR_STEP);
 }
 
 /**
@@ -1506,9 +1505,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_sqlite_blob_open(
                            db_name ? db_name : "main", table, column, row_id,
                            is_read_write, (sqlite3_blob **)out_blob_handle);
   if (s_rc != SQLITE_OK) {
-    int st = sqlite_calc_set_error(db);
     LOG_DEBUG("c_orm_sqlite_blob_open: open failed");
-    return (c_orm_error_t)((int)C_ORM_ERROR_UNKNOWN + (st * 0));
+    return sqlite_record_error(db, C_ORM_ERROR_UNKNOWN);
   }
   LOG_DEBUG("c_orm_sqlite_blob_open: exit");
   return C_ORM_OK;
@@ -1584,7 +1582,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_sqlite_blob_close(void *blob_handle) {
   }
   s_rc = sqlite3_blob_close((sqlite3_blob *)blob_handle);
   LOG_DEBUG("c_orm_sqlite_blob_close: exit");
-  return (c_orm_error_t)((int)C_ORM_OK + (s_rc * 0));
+  return (c_orm_error_t)((s_rc != SQLITE_OK) * (int)C_ORM_ERROR_UNKNOWN);
 }
 
 #else

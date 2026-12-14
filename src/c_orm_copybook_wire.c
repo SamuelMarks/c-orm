@@ -96,24 +96,24 @@ static int wire_calc_ident_eq(const char *a, const char *b) {
  * @param meta Table metadata.
  * @param f COBOL field node.
  * @param out_col Output matched column descriptor, or NULL if unmapped.
- * @return 1 if matched, else 0.
+ * @return C_ORM_OK if matched, else C_ORM_ERROR_NOT_FOUND.
  */
-static int wire_calc_find_col_meta(const c_orm_table_meta_t *meta,
-                                   const c_orm_cobol_field_t *f,
-                                   const c_orm_column_meta_t **out_col) {
+static c_orm_error_t wire_find_col_meta(const c_orm_table_meta_t *meta,
+                                        const c_orm_cobol_field_t *f,
+                                        const c_orm_column_meta_t **out_col) {
   size_t i;
   *out_col = NULL;
   if (!meta->columns) {
-    return 0;
+    return C_ORM_ERROR_NOT_FOUND;
   }
   for (i = 0; i < meta->num_columns; ++i) {
     if (wire_calc_ident_eq(meta->columns[i].name, f->c_name) ||
         wire_calc_ident_eq(meta->columns[i].name, f->cobol_name)) {
       *out_col = &meta->columns[i];
-      return 1;
+      return C_ORM_OK;
     }
   }
-  return 0;
+  return C_ORM_ERROR_NOT_FOUND;
 }
 
 /**
@@ -122,24 +122,25 @@ static int wire_calc_find_col_meta(const c_orm_table_meta_t *meta,
  * @param abs_struct Abstract struct dictionary.
  * @param f COBOL field node.
  * @param out_var Output matched variant pointer, or NULL if absent.
- * @return 1 if matched, else 0.
+ * @return C_ORM_OK if matched, else C_ORM_ERROR_NOT_FOUND.
  */
-static int wire_calc_find_abs_val(const cdd_c_abstract_struct_t *abs_struct,
-                                  const c_orm_cobol_field_t *f,
-                                  const cdd_c_variant_t **out_var) {
+static c_orm_error_t
+wire_find_abs_val(const cdd_c_abstract_struct_t *abs_struct,
+                  const c_orm_cobol_field_t *f,
+                  const cdd_c_variant_t **out_var) {
   size_t i;
   *out_var = NULL;
   if (!abs_struct->kvs) {
-    return 0;
+    return C_ORM_ERROR_NOT_FOUND;
   }
   for (i = 0; i < abs_struct->count; ++i) {
     if (wire_calc_ident_eq(abs_struct->kvs[i].key, f->c_name) ||
         wire_calc_ident_eq(abs_struct->kvs[i].key, f->cobol_name)) {
       *out_var = &abs_struct->kvs[i].value;
-      return 1;
+      return C_ORM_OK;
     }
   }
-  return 0;
+  return C_ORM_ERROR_NOT_FOUND;
 }
 
 /**
@@ -157,10 +158,10 @@ wire_calc_subtree_is_mapped(const c_orm_cobol_field_t *f,
   const c_orm_column_meta_t *col = NULL;
   const cdd_c_variant_t *var = NULL;
   size_t i;
-  if (meta && wire_calc_find_col_meta(meta, f, &col)) {
+  if (meta && wire_find_col_meta(meta, f, &col) == C_ORM_OK) {
     return 1;
   }
-  if (abs_struct && wire_calc_find_abs_val(abs_struct, f, &var)) {
+  if (abs_struct && wire_find_abs_val(abs_struct, f, &var) == C_ORM_OK) {
     return 1;
   }
   for (i = 0; i < f->num_children; ++i) {
@@ -177,11 +178,11 @@ wire_calc_subtree_is_mapped(const c_orm_cobol_field_t *f,
  * @param c_struct Source C struct pointer.
  * @param col Column metadata descriptor.
  * @param out_val Output populated neutral value.
- * @return 1 on completion.
+ * @return C_ORM_OK on completion.
  */
-static int wire_calc_read_struct_col(const void *c_struct,
-                                     const c_orm_column_meta_t *col,
-                                     cpy_wire_val_t *out_val) {
+static c_orm_error_t wire_read_struct_col(const void *c_struct,
+                                          const c_orm_column_meta_t *col,
+                                          cpy_wire_val_t *out_val) {
   const unsigned char *ptr = (const unsigned char *)c_struct + col->offset;
   memset(out_val, 0, sizeof(*out_val));
 
@@ -191,7 +192,7 @@ static int wire_calc_read_struct_col(const void *c_struct,
       const int32_t *p = NULL;
       memcpy(&p, ptr, sizeof(p));
       if (!p) {
-        return 1;
+        return C_ORM_OK;
       }
       out_val->i64 = (c_orm_int64_t)(*p);
     } else {
@@ -200,14 +201,14 @@ static int wire_calc_read_struct_col(const void *c_struct,
       out_val->i64 = (c_orm_int64_t)v32;
     }
     out_val->tag = CPY_VAL_INT64;
-    return 1;
+    return C_ORM_OK;
 
   case C_ORM_TYPE_INT64:
     if (col->is_nullable) {
       const c_orm_int64_t *p = NULL;
       memcpy(&p, ptr, sizeof(p));
       if (!p) {
-        return 1;
+        return C_ORM_OK;
       }
       out_val->i64 = *p;
     } else {
@@ -216,28 +217,28 @@ static int wire_calc_read_struct_col(const void *c_struct,
       out_val->i64 = v64;
     }
     out_val->tag = CPY_VAL_INT64;
-    return 1;
+    return C_ORM_OK;
 
   case C_ORM_TYPE_BOOL:
     if (col->is_nullable) {
       const unsigned char *p = NULL;
       memcpy(&p, ptr, sizeof(p));
       if (!p) {
-        return 1;
+        return C_ORM_OK;
       }
       out_val->i64 = (*p != 0) ? 1 : 0;
     } else {
       out_val->i64 = (*ptr != 0) ? 1 : 0;
     }
     out_val->tag = CPY_VAL_INT64;
-    return 1;
+    return C_ORM_OK;
 
   case C_ORM_TYPE_FLOAT:
     if (col->is_nullable) {
       const float *p = NULL;
       memcpy(&p, ptr, sizeof(p));
       if (!p) {
-        return 1;
+        return C_ORM_OK;
       }
       out_val->dbl = (double)(*p);
     } else {
@@ -246,14 +247,14 @@ static int wire_calc_read_struct_col(const void *c_struct,
       out_val->dbl = (double)fv;
     }
     out_val->tag = CPY_VAL_DOUBLE;
-    return 1;
+    return C_ORM_OK;
 
   case C_ORM_TYPE_DOUBLE:
     if (col->is_nullable) {
       const double *p = NULL;
       memcpy(&p, ptr, sizeof(p));
       if (!p) {
-        return 1;
+        return C_ORM_OK;
       }
       out_val->dbl = *p;
     } else {
@@ -262,7 +263,7 @@ static int wire_calc_read_struct_col(const void *c_struct,
       out_val->dbl = dv;
     }
     out_val->tag = CPY_VAL_DOUBLE;
-    return 1;
+    return C_ORM_OK;
 
   case C_ORM_TYPE_DECIMAL:
   case C_ORM_TYPE_DECFLOAT:
@@ -270,27 +271,27 @@ static int wire_calc_read_struct_col(const void *c_struct,
       const c_orm_decimal_t *p = NULL;
       memcpy(&p, ptr, sizeof(p));
       if (!p) {
-        return 1;
+        return C_ORM_OK;
       }
       out_val->dec = *p;
     } else {
       memcpy(&out_val->dec, ptr, sizeof(out_val->dec));
     }
     out_val->tag = CPY_VAL_DECIMAL;
-    return 1;
+    return C_ORM_OK;
 
   case C_ORM_TYPE_CHAR_FIXED:
     if (col->fixed_length > 0) {
       out_val->str = (const char *)ptr;
       out_val->tag = CPY_VAL_STRING;
-      return 1;
+      return C_ORM_OK;
     }
     /* Fallthrough for pointer CHAR_FIXED */
     memcpy(&out_val->str, ptr, sizeof(out_val->str));
     if (out_val->str) {
       out_val->tag = CPY_VAL_STRING;
     }
-    return 1;
+    return C_ORM_OK;
 
   case C_ORM_TYPE_STRING:
   case C_ORM_TYPE_DATE:
@@ -302,14 +303,14 @@ static int wire_calc_read_struct_col(const void *c_struct,
     if (out_val->str) {
       out_val->tag = CPY_VAL_STRING;
     }
-    return 1;
+    return C_ORM_OK;
 
   case C_ORM_TYPE_BINARY_FIXED:
     if (col->fixed_length > 0) {
       out_val->bytes = ptr;
       out_val->bytes_len = col->fixed_length;
       out_val->tag = CPY_VAL_BYTES;
-      return 1;
+      return C_ORM_OK;
     }
     {
       c_orm_blob_t b;
@@ -320,7 +321,7 @@ static int wire_calc_read_struct_col(const void *c_struct,
         out_val->tag = CPY_VAL_BYTES;
       }
     }
-    return 1;
+    return C_ORM_OK;
 
   case C_ORM_TYPE_BLOB:
   case C_ORM_TYPE_VARBINARY: {
@@ -331,11 +332,11 @@ static int wire_calc_read_struct_col(const void *c_struct,
       out_val->bytes_len = b.size;
       out_val->tag = CPY_VAL_BYTES;
     }
-    return 1;
+    return C_ORM_OK;
   }
 
   default:
-    return 1;
+    return C_ORM_OK;
   }
 }
 
@@ -343,10 +344,10 @@ static int wire_calc_read_struct_col(const void *c_struct,
  * @brief Converts a `cdd_c_variant_t` into a neutral `cpy_wire_val_t`.
  * @param var Source variant.
  * @param out_val Output neutral value.
- * @return 1 on completion.
+ * @return C_ORM_OK on completion.
  */
-static int wire_calc_read_variant(const cdd_c_variant_t *var,
-                                  cpy_wire_val_t *out_val) {
+static c_orm_error_t wire_read_variant(const cdd_c_variant_t *var,
+                                       cpy_wire_val_t *out_val) {
   memset(out_val, 0, sizeof(*out_val));
   switch (var->type) {
   case CDD_C_VARIANT_TYPE_INT:
@@ -377,7 +378,7 @@ static int wire_calc_read_variant(const cdd_c_variant_t *var,
   default:
     break;
   }
-  return 1;
+  return C_ORM_OK;
 }
 
 /**
@@ -783,13 +784,13 @@ static c_orm_error_t wire_resolve_occurs_count(
   memset(&v, 0, sizeof(v));
   if (c_struct) {
     const c_orm_column_meta_t *col = NULL;
-    if (wire_calc_find_col_meta(meta, odo_f, &col)) {
-      wire_calc_read_struct_col(c_struct, col, &v);
+    if (wire_find_col_meta(meta, odo_f, &col) == C_ORM_OK) {
+      rc = wire_read_struct_col(c_struct, col, &v);
     }
   } else {
     const cdd_c_variant_t *var = NULL;
-    if (wire_calc_find_abs_val(abs_struct, odo_f, &var)) {
-      wire_calc_read_variant(var, &v);
+    if (wire_find_abs_val(abs_struct, odo_f, &var) == C_ORM_OK) {
+      rc = wire_read_variant(var, &v);
     }
   }
   rc = wire_val_to_unscaled_int64(odo_f, &v, &cnt);
@@ -891,13 +892,13 @@ static c_orm_error_t wire_pack_fields_rec(
       if (f->is_dclgen_varchar) {
         if (c_struct) {
           const c_orm_column_meta_t *col = NULL;
-          if (wire_calc_find_col_meta(meta, f, &col)) {
-            wire_calc_read_struct_col(c_struct, col, &val);
+          if (wire_find_col_meta(meta, f, &col) == C_ORM_OK) {
+            rc = wire_read_struct_col(c_struct, col, &val);
           }
         } else {
           const cdd_c_variant_t *var = NULL;
-          if (wire_calc_find_abs_val(abs_struct, f, &var)) {
-            wire_calc_read_variant(var, &val);
+          if (wire_find_abs_val(abs_struct, f, &var) == C_ORM_OK) {
+            rc = wire_read_variant(var, &val);
           }
         }
         rc = wire_encode_dclgen_varchar(f, &val, cp, big_endian_comp,
@@ -935,8 +936,8 @@ static c_orm_error_t wire_pack_fields_rec(
             probe.c_name = idx_name;
             probe.sql_name = idx_name;
             probe.cobol_name = idx_name;
-            if (!wire_calc_find_col_meta(meta, &probe, &col)) {
-              if (wire_calc_find_col_meta(meta, f, &col) &&
+            if (wire_find_col_meta(meta, &probe, &col) != C_ORM_OK) {
+              if (wire_find_col_meta(meta, f, &col) == C_ORM_OK &&
                   col->type == C_ORM_TYPE_ARRAY) {
                 c_orm_cobol_odo_array_t arr;
                 int is_dec = WIRE_IS_DECIMAL_ELEM(f);
@@ -966,10 +967,10 @@ static c_orm_error_t wire_pack_fields_rec(
               }
             }
           } else {
-            wire_calc_find_col_meta(meta, f, &col);
+            rc = wire_find_col_meta(meta, f, &col);
           }
           if (col) {
-            wire_calc_read_struct_col(c_struct, col, &val);
+            rc = wire_read_struct_col(c_struct, col, &val);
           }
         } else {
           const cdd_c_variant_t *var = NULL;
@@ -985,15 +986,15 @@ static c_orm_error_t wire_pack_fields_rec(
             probe.c_name = idx_name;
             probe.sql_name = idx_name;
             probe.cobol_name = idx_name;
-            if (!wire_calc_find_abs_val(abs_struct, &probe, &var) &&
+            if (wire_find_abs_val(abs_struct, &probe, &var) != C_ORM_OK &&
                 occ_i == 0) {
-              wire_calc_find_abs_val(abs_struct, f, &var);
+              rc = wire_find_abs_val(abs_struct, f, &var);
             }
           } else {
-            wire_calc_find_abs_val(abs_struct, f, &var);
+            rc = wire_find_abs_val(abs_struct, f, &var);
           }
           if (var) {
-            wire_calc_read_variant(var, &val);
+            rc = wire_read_variant(var, &val);
           }
         }
       }
@@ -1747,7 +1748,7 @@ wire_unpack_fields_rec(const c_orm_cobol_record_t *rec,
      */
     if (f->has_occurs && f->num_children == 0 && out_c_struct) {
       const c_orm_column_meta_t *arr_col = NULL;
-      if (wire_calc_find_col_meta(meta, f, &arr_col) &&
+      if (wire_find_col_meta(meta, f, &arr_col) == C_ORM_OK &&
           arr_col->type == C_ORM_TYPE_ARRAY) {
         unsigned char *arr_ptr =
             (unsigned char *)out_c_struct + arr_col->offset;
@@ -1802,7 +1803,7 @@ wire_unpack_fields_rec(const c_orm_cobol_record_t *rec,
         }
         if (out_c_struct) {
           const c_orm_column_meta_t *col = NULL;
-          if (wire_calc_find_col_meta(meta, f, &col)) {
+          if (wire_find_col_meta(meta, f, &col) == C_ORM_OK) {
             rc = wire_write_struct_col(out_c_struct, col, &var);
             if (rc != C_ORM_OK) {
               cdd_c_variant_free(&var);
@@ -1852,8 +1853,8 @@ wire_unpack_fields_rec(const c_orm_cobol_record_t *rec,
           probe.c_name = idx_name;
           probe.sql_name = idx_name;
           probe.cobol_name = idx_name;
-          if (!wire_calc_find_col_meta(meta, &probe, &col)) {
-            if (wire_calc_find_col_meta(meta, f, &col) &&
+          if (wire_find_col_meta(meta, &probe, &col) != C_ORM_OK) {
+            if (wire_find_col_meta(meta, f, &col) == C_ORM_OK &&
                 col->type == C_ORM_TYPE_ARRAY) {
               c_orm_cobol_odo_array_t arr;
               int is_dec = WIRE_IS_DECIMAL_ELEM(f);
@@ -1880,7 +1881,7 @@ wire_unpack_fields_rec(const c_orm_cobol_record_t *rec,
             }
           }
         } else {
-          wire_calc_find_col_meta(meta, f, &col);
+          rc = wire_find_col_meta(meta, f, &col);
         }
         if (col) {
           rc = wire_write_struct_col(out_c_struct, col, &var);
@@ -1936,7 +1937,7 @@ wire_odo_fields_cleanup_free(const c_orm_cobol_field_t *fields, size_t count,
     const c_orm_cobol_field_t *f = &fields[i];
     if (f->has_occurs && f->num_children == 0) {
       const c_orm_column_meta_t *arr_col = NULL;
-      if (wire_calc_find_col_meta(meta, f, &arr_col) &&
+      if (wire_find_col_meta(meta, f, &arr_col) == C_ORM_OK &&
           arr_col->type == C_ORM_TYPE_ARRAY) {
         unsigned char *arr_ptr =
             (unsigned char *)out_c_struct + arr_col->offset;
@@ -2115,29 +2116,6 @@ static int wire_cmp_cobol_str(const char *a, const char *b) {
 }
 
 /**
- * @brief Dereferences `*ord` after `c_orm_decimal_cmp` completes at the call
- * sequence point.
- * @param st Ignored status code evaluated prior to entering this helper.
- * @param ord Pointer to comparison result (`-1`, `0`, or `1`).
- * @return `*ord`.
- */
-static int wire_calc_deref_ord(int st, const int *ord) {
-  return (st * 0) + *ord;
-}
-
-/**
- * @brief Compares two already-validated `c_orm_decimal_t` values.
- * @param a First valid decimal.
- * @param b Second valid decimal.
- * @return `-1`, `0`, or `1`.
- */
-static int wire_cmp_valid_decimals(const c_orm_decimal_t *a,
-                                   const c_orm_decimal_t *b) {
-  int ord = 0;
-  return wire_calc_deref_ord((int)c_orm_decimal_cmp(a, b, &ord), &ord);
-}
-
-/**
  * @brief Evaluates a single `c_orm_cobol_condition_t` against `val`.
  * @param f Parent COBOL field.
  * @param cond Level-`88` condition node.
@@ -2150,7 +2128,7 @@ static c_orm_error_t wire_eval_condition(const c_orm_cobol_field_t *f,
                                          const cpy_wire_val_t *val,
                                          int *out_matched) {
   size_t i;
-  c_orm_error_t rc;
+  c_orm_error_t rc = C_ORM_OK;
   *out_matched = 0;
   for (i = 0; i < cond->num_values; ++i) {
     const c_orm_cobol_value_range_t *vr = &cond->values[i];
@@ -2170,18 +2148,18 @@ static c_orm_error_t wire_eval_condition(const c_orm_cobol_field_t *f,
       }
       if (vr->is_range) {
         c_orm_decimal_t high_d;
-        int cmp_hi;
+        int cmp_hi = 0;
         if (c_orm_decimal_from_str(vr->high_val, &high_d) != C_ORM_OK) {
           continue;
         }
-        cmp_hi = wire_cmp_valid_decimals(&cur_d, &high_d);
+        rc = c_orm_decimal_cmp(&cur_d, &high_d, &cmp_hi);
         if (cmp_lo >= 0 && cmp_hi <= 0) {
           *out_matched = 1;
-          return C_ORM_OK;
+          return rc;
         }
       } else if (cmp_lo == 0) {
         *out_matched = 1;
-        return C_ORM_OK;
+        return rc;
       }
     } else {
       const char *s = (val->tag == CPY_VAL_STRING) ? val->str : "";
@@ -2198,7 +2176,7 @@ static c_orm_error_t wire_eval_condition(const c_orm_cobol_field_t *f,
       }
     }
   }
-  return C_ORM_OK;
+  return rc;
 }
 
 /**
@@ -2219,11 +2197,11 @@ static c_orm_error_t wire_validate_88_rec(const c_orm_cobol_field_t *fields,
     const c_orm_cobol_field_t *f = &fields[i];
     if (f->num_conditions > 0) {
       const c_orm_column_meta_t *col = NULL;
-      if (wire_calc_find_col_meta(meta, f, &col)) {
+      if (wire_find_col_meta(meta, f, &col) == C_ORM_OK) {
         cpy_wire_val_t val;
         size_t ci;
         int any_ok = 0;
-        wire_calc_read_struct_col(c_struct, col, &val);
+        rc = wire_read_struct_col(c_struct, col, &val);
         if (val.tag == CPY_VAL_EMPTY && col->is_nullable) {
           any_ok = 1;
         }
@@ -2286,11 +2264,12 @@ static c_orm_error_t wire_check_cond_rec(const c_orm_cobol_field_t *fields,
         const c_orm_column_meta_t *col = NULL;
         cpy_wire_val_t val;
         *out_found = 1;
-        if (!wire_calc_find_col_meta(meta, f, &col)) {
+        if (wire_find_col_meta(meta, f, &col) != C_ORM_OK) {
           return C_ORM_ERROR_VALIDATION;
         }
-        wire_calc_read_struct_col(c_struct, col, &val);
-        return wire_eval_condition(f, &f->conditions[ci], &val, out_matched);
+        rc = wire_read_struct_col(c_struct, col, &val);
+        rc = wire_eval_condition(f, &f->conditions[ci], &val, out_matched);
+        return rc;
       }
     }
     if (f->num_children > 0) {

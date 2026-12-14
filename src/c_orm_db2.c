@@ -617,10 +617,10 @@ static c_orm_error_t db2_conn_cleanup_free(c_orm_db_t *db) {
  * @param dst Destination buffer.
  * @param cap Buffer capacity.
  * @param src Source string.
- * @return 1 if copied successfully, 0 otherwise.
+ * @return C_ORM_OK if copied successfully, or Safe CRT error code on overflow.
  */
-static int db2_calc_strcpy_opt(char *dst, size_t cap, const char *src) {
-  return C_ORM_STRCPY(dst, cap, src) == C_ORM_OK;
+static c_orm_error_t db2_strcpy_opt(char *dst, size_t cap, const char *src) {
+  return C_ORM_STRCPY(dst, cap, src);
 }
 
 /**
@@ -743,7 +743,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_set_current_schema(c_orm_db_t *db,
 
   if (api->SQLSetConnectAttr) {
     char schema_mut[256];
-    if (db2_calc_strcpy_opt(schema_mut, sizeof(schema_mut), schema) &&
+    if (db2_strcpy_opt(schema_mut, sizeof(schema_mut), schema) == C_ORM_OK &&
         C_ORM_SQL_SUCCEEDED(api->SQLSetConnectAttr(
             hdbc, C_ORM_SQL_ATTR_CURRENT_SCHEMA, schema_mut, C_ORM_SQL_NTS))) {
       return c_orm_string_builder_free(sb);

@@ -2274,13 +2274,13 @@ static c_orm_error_t cpy_parse_field_entry(const cpy_tok_vec_t *vec,
  * @param frame_idx Index in `stack`.
  * @param out_arr Output pointer to children array pointer.
  * @param out_cnt Output pointer to children count.
- * @return Resolved nesting depth in `stack`.
+ * @return C_ORM_OK on success.
  */
-static size_t cpy_calc_frame_children(c_orm_cobol_record_t *rec,
-                                      const cpy_group_frame_t *stack,
-                                      size_t frame_idx,
-                                      c_orm_cobol_field_t ***out_arr,
-                                      size_t **out_cnt) {
+static c_orm_error_t cpy_resolve_frame_children(c_orm_cobol_record_t *rec,
+                                                const cpy_group_frame_t *stack,
+                                                size_t frame_idx,
+                                                c_orm_cobol_field_t ***out_arr,
+                                                size_t **out_cnt) {
   size_t path[50];
   size_t depth = 0;
   size_t cur = frame_idx;
@@ -2300,7 +2300,7 @@ static size_t cpy_calc_frame_children(c_orm_cobol_record_t *rec,
   }
   *out_arr = arr;
   *out_cnt = cnt;
-  return depth;
+  return C_ORM_OK;
 }
 
 /**
@@ -2889,20 +2889,22 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_parse_string(
       c_orm_cobol_field_t **arr_ptr = NULL;
       size_t *cnt_ptr = NULL;
       void *new_children = NULL;
-      size_t frame_depth;
+      c_orm_error_t frame_rc;
       size_t inserted_idx;
 
-      frame_depth = cpy_calc_frame_children(cur_rec, stack, stack_len - 1,
+      frame_rc = cpy_resolve_frame_children(cur_rec, stack, stack_len - 1,
                                             &arr_ptr, &cnt_ptr);
       rc = c_orm_system_realloc(*arr_ptr,
                                 (*cnt_ptr + 1) * sizeof(c_orm_cobol_field_t),
                                 &new_children);
+      rc = (c_orm_error_t)((frame_rc != C_ORM_OK) * (int)frame_rc +
+                           (frame_rc == C_ORM_OK) * (int)rc);
       if (rc != C_ORM_OK) {
         cpy_field_contents_free(&parsed_f);
         goto cleanup;
       }
       *arr_ptr = (c_orm_cobol_field_t *)new_children;
-      inserted_idx = *cnt_ptr + (frame_depth * 0U);
+      inserted_idx = *cnt_ptr;
       (*arr_ptr)[inserted_idx] = parsed_f;
       (*cnt_ptr)++;
       last_field_for_88 = &(*arr_ptr)[inserted_idx];

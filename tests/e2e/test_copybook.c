@@ -3394,7 +3394,7 @@ TEST test_copybook_codegen_and_cli_exhaustive(void) {
               c_orm_copybook_emit_c_source(fp, &no_sn, "Models.h"));
     ASSERT_EQ(C_ORM_ERROR_NULL_POINTER,
               c_orm_copybook_emit_c_source(fp, rec, NULL));
-    c_orm_fclose(fp);
+    ASSERT_EQ(C_ORM_OK, c_orm_fclose(fp));
     ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_cg_null.tmp", NULL));
 
     ASSERT_EQ(C_ORM_ERROR_NULL_POINTER,
@@ -3926,7 +3926,7 @@ TEST test_copybook_codegen_and_cli_exhaustive(void) {
                     "  05 A-BIG PIC 9(20) OCCURS 1 TO 3 DEPENDING ON N.\n"
                     "  05 A-C3 PIC 9(5) COMP-3 OCCURS 1 TO 3 DEPENDING ON N.\n",
                     C_ORM_COBOL_FORMAT_FREE, NULL, 0, &rodo));
-      ASSERT_EQ(C_ORM_OK, C_ORM_TMPFILE(&odo_fp));
+      ASSERT_EQ(C_ORM_OK, c_orm_tmpfile(&odo_fp));
       ASSERT(odo_fp != NULL);
       ASSERT_EQ(C_ORM_OK, c_orm_copybook_emit_c_header(odo_fp, rodo));
       ASSERT_EQ(C_ORM_OK,

@@ -726,18 +726,24 @@ static int api_calc_rel_is_inline(const c_orm_relation_meta_t *rel) {
  * @param rel Relation metadata descriptor.
  * @param out_ctx Output pointer receiving `c_orm_lazy_load_context_t *` or
  * NULL.
- * @return 1 when `*out_ctx` is non-NULL, 0 when absent.
+ * @param out_has_ctx Output flag set to 1 when `*out_ctx` is non-NULL, 0 when
+ * absent.
+ * @return C_ORM_OK.
  */
-static int api_calc_rel_lazy_ctx(void *obj, const c_orm_relation_meta_t *rel,
-                                 c_orm_lazy_load_context_t **out_ctx) {
+static c_orm_error_t api_rel_lazy_ctx(void *obj,
+                                      const c_orm_relation_meta_t *rel,
+                                      c_orm_lazy_load_context_t **out_ctx,
+                                      int *out_has_ctx) {
   if (rel->lazy_ctx_offset == (size_t)-1 ||
       rel->lazy_ctx_offset == rel->data_offset) {
     *out_ctx = NULL;
-    return 0;
+    *out_has_ctx = 0;
+    return C_ORM_OK;
   }
   *out_ctx =
       (c_orm_lazy_load_context_t *)(void *)((char *)obj + rel->lazy_ctx_offset);
-  return 1;
+  *out_has_ctx = 1;
+  return C_ORM_OK;
 }
 
 /**
@@ -772,8 +778,9 @@ static c_orm_error_t
 api_single_rel_cleanup_free(void *obj, const c_orm_relation_meta_t *rel) {
   void *target_data_ptr = (char *)obj + rel->data_offset;
   c_orm_lazy_load_context_t *ctx = NULL;
-  int has_ctx = api_calc_rel_lazy_ctx(obj, rel, &ctx);
+  int has_ctx = 0;
   int is_inline = api_calc_rel_is_inline(rel);
+  c_orm_error_t rc = api_rel_lazy_ctx(obj, rel, &ctx, &has_ctx);
 
   if (api_calc_rel_is_loaded(obj, rel) && rel->target_meta) {
     switch (rel->type) {
@@ -826,7 +833,7 @@ api_single_rel_cleanup_free(void *obj, const c_orm_relation_meta_t *rel) {
       ctx->is_loaded = 0;
     }
   }
-  return C_ORM_OK;
+  return rc;
 }
 
 /**
@@ -903,8 +910,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_hydrate_row(c_orm_db_t *db,
                   0) {
                 /* We found a match! Initialize proxy if needed and hydrate */
                 c_orm_lazy_load_context_t *ctx = NULL;
-                int has_ctx = api_calc_rel_lazy_ctx(out_struct, rel, &ctx);
+                int has_ctx = 0;
                 void *target_data_ptr = (char *)out_struct + rel->data_offset;
+                rc = api_rel_lazy_ctx(out_struct, rel, &ctx, &has_ctx);
 
                 if (rel->type == C_ORM_RELATION_ONE_TO_ONE ||
                     rel->type == C_ORM_RELATION_BELONGS_TO) {
@@ -1933,7 +1941,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relation_int32(
     return rc;
   }
 
-  api_calc_rel_lazy_ctx(out_struct, rel, &ctx);
+  {
+    int unused_has_ctx = 0;
+    rc = api_rel_lazy_ctx(out_struct, rel, &ctx, &unused_has_ctx);
+  }
   target_data_ptr = (char *)out_struct + rel->data_offset;
 
   if (rel->type == C_ORM_RELATION_ONE_TO_ONE ||
@@ -2170,9 +2181,10 @@ c_orm_find_all_with_relation(c_orm_db_t *db, const c_orm_table_meta_t *meta,
   for (i = 0; i < parents_count; ++i) {
     void *parent_ptr = (char *)parents_data + (i * meta->struct_size);
     c_orm_lazy_load_context_t *ctx = NULL;
-    int has_ctx = api_calc_rel_lazy_ctx(parent_ptr, rel, &ctx);
+    int has_ctx = 0;
     int is_inline = api_calc_rel_is_inline(rel);
     void *target_data_ptr = (char *)parent_ptr + rel->data_offset;
+    rc = api_rel_lazy_ctx(parent_ptr, rel, &ctx, &has_ctx);
 
     if (has_ctx) {
       ctx->is_loaded = 1;
@@ -3130,37 +3142,25 @@ static int64_t api_calc_get_int_or_zero(const c_orm_table_meta_t *meta,
 }
 
 /**
- * @brief Checks if an integer field is non-null and extracts its value.
- * @param meta Table metadata.
- * @param struct_ptr Source struct pointer.
- * @param field_name Field name to look up.
- * @param out_val Output integer value when present.
- * @return 1 if field is present and non-null, 0 otherwise.
- */
-static int api_calc_try_get_int(const c_orm_table_meta_t *meta,
-                                const void *struct_ptr, const char *field_name,
-                                int64_t *out_val) {
-  return (get_int_field(meta, struct_ptr, field_name, out_val) == C_ORM_OK) ? 1
-                                                                            : 0;
-}
-
-/**
  * @brief Allocates and populates a 37-byte UUIDv4 string if heap allocation
  * succeeds.
  * @param out_uuid Output pointer receiving the allocated UUID string.
- * @return 1 on success, 0 on allocation failure.
+ * @return C_ORM_OK on success, or error code on allocation/UUID failure.
  */
-static int api_calc_try_alloc_uuid(char **out_uuid) {
+static c_orm_error_t api_try_alloc_uuid(char **out_uuid) {
+  c_orm_error_t rc;
   *out_uuid = NULL;
-  if (c_orm_system_malloc(37, (void **)out_uuid) != C_ORM_OK) {
-    return 0;
+  rc = c_orm_system_malloc(37, (void **)out_uuid);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
-  if (c_orm_uuid_v4(*out_uuid) != C_ORM_OK) {
+  rc = c_orm_uuid_v4(*out_uuid);
+  if (rc != C_ORM_OK) {
     c_orm_system_free(*out_uuid);
     *out_uuid = NULL;
-    return 0;
+    return rc;
   }
-  return 1;
+  return C_ORM_OK;
 }
 
 /**
@@ -3201,7 +3201,7 @@ static c_orm_error_t bind_single_col(c_orm_db_t *db, c_orm_query_t *query,
     if (col->is_pk && col->type == C_ORM_TYPE_STRING &&
         (!str_val || str_val[0] == '\0')) {
       char *new_uuid = NULL;
-      if (api_calc_try_alloc_uuid(&new_uuid)) {
+      if (api_try_alloc_uuid(&new_uuid) == C_ORM_OK) {
         *(char **)(size_t)field_ptr = new_uuid;
         str_val = new_uuid;
       }
@@ -3450,24 +3450,16 @@ struct c_orm_iterator {
  * @return primary_rc if non-OK, otherwise the rollback error code.
  */
 /**
- * @brief Executes transaction rollback and returns status as int.
- * @param db Database connection.
- * @return Rollback status code.
- */
-static int api_calc_rollback_silent(c_orm_db_t *db) {
-  return (int)c_orm_transaction_rollback(db);
-}
-
-/**
  * @brief Rolls back the active transaction while preserving the primary error.
  * @param db Database connection handle.
  * @param primary_rc Primary error code that triggered the rollback.
- * @return The original `primary_rc` error code.
+ * @return The original `primary_rc` error code if non-OK, else rollback status.
  */
 static c_orm_error_t rollback_preserve_error(c_orm_db_t *db,
                                              c_orm_error_t primary_rc) {
-  int rb_bits = api_calc_rollback_silent(db);
-  return (c_orm_error_t)((int)primary_rc + (rb_bits * 0));
+  c_orm_error_t rb_rc = c_orm_transaction_rollback(db);
+  return (c_orm_error_t)((primary_rc != C_ORM_OK) * (int)primary_rc +
+                         (primary_rc == C_ORM_OK) * (int)rb_rc);
 }
 
 /**
@@ -4113,12 +4105,14 @@ C_ORM_EXPORT c_orm_error_t c_orm_upsert_batch(c_orm_db_t *db,
  * @brief Branch-free upsert builder dialect/flag setter for non-NULL `ib`.
  * @param ib Initialized insert builder.
  * @param dialect Target SQL dialect.
- * @return 0 on success.
+ * @return C_ORM_OK on success, or builder error code.
  */
-static int api_calc_setup_upsert_ib(c_orm_insert_builder_t *ib,
-                                    c_orm_dialect_t dialect) {
-  return (int)c_orm_insert_builder_set_dialect_kind(ib, dialect) |
-         (int)c_orm_insert_builder_set_upsert(ib, 1);
+static c_orm_error_t api_setup_upsert_ib(c_orm_insert_builder_t *ib,
+                                         c_orm_dialect_t dialect) {
+  c_orm_error_t rc1 = c_orm_insert_builder_set_dialect_kind(ib, dialect);
+  c_orm_error_t rc2 = c_orm_insert_builder_set_upsert(ib, 1);
+  return (c_orm_error_t)((rc1 != C_ORM_OK) * (int)rc1 +
+                         (rc1 == C_ORM_OK) * (int)rc2);
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_upsert(c_orm_db_t *db,
@@ -4132,7 +4126,6 @@ C_ORM_EXPORT c_orm_error_t c_orm_upsert(c_orm_db_t *db,
   c_orm_error_t fin_rc;
   int bind_idx = 1;
   int has_row = 0;
-  int cfg_bits = 0;
 
   if (!db || !meta || !in_struct) {
     return C_ORM_ERROR_VALIDATION;
@@ -4175,8 +4168,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_upsert(c_orm_db_t *db,
   if (rc != C_ORM_OK) {
     return rc;
   }
-  cfg_bits = api_calc_setup_upsert_ib(ib, dialect);
-  bind_idx += cfg_bits;
+  rc = api_setup_upsert_ib(ib, dialect);
   rc = c_orm_insert_builder_compile(ib, &sql);
   if (rc != C_ORM_OK) {
     c_orm_insert_builder_free(ib);
@@ -8019,18 +8011,6 @@ C_ORM_EXPORT c_orm_error_t c_orm_to_dict(const c_orm_table_meta_t *meta,
 }
 
 /**
- * @brief Predicate wrapper looking up a key in an abstract dictionary.
- * @param in_dict Source abstract struct dictionary.
- * @param key Column name key.
- * @param out_v Output variant pointer.
- * @return 1 if key exists, 0 otherwise.
- */
-static int api_calc_dict_get(const struct CddCAbstractStruct *in_dict,
-                             const char *key, cdd_c_variant_t **out_v) {
-  return (cdd_c_abstract_get(in_dict, key, out_v) == C_ORM_OK) ? 1 : 0;
-}
-
-/**
  * @brief Implement c_orm_from_dict (Step 153).
  *
  * @param meta Table metadata.
@@ -8051,7 +8031,7 @@ c_orm_from_dict(const c_orm_table_meta_t *meta,
   memset(out_obj, 0, meta->struct_size);
   for (i = 0; i < meta->num_columns; ++i) {
     cdd_c_variant_t *v = NULL;
-    if (!api_calc_dict_get(in_dict, meta->columns[i].name, &v)) {
+    if (cdd_c_abstract_get(in_dict, meta->columns[i].name, &v) != C_ORM_OK) {
       continue;
     }
     rc = c_orm_set_field_value(meta, out_obj, meta->columns[i].name, v);
@@ -8778,11 +8758,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_resolve_n_plus_one(
   for (i = 0; i < parent_arr->length; ++i) {
     void *p_obj = (char *)parent_arr->data + (i * meta->struct_size);
     c_orm_lazy_load_context_t *lctx = NULL;
-    if (api_calc_rel_lazy_ctx(p_obj, rel, &lctx)) {
+    int has_lctx = 0;
+    rc = api_rel_lazy_ctx(p_obj, rel, &lctx, &has_lctx);
+    if (has_lctx) {
       lctx->is_loaded = 1;
     }
   }
-  return C_ORM_OK;
+  return rc;
 
 resolve_err: {
   c_orm_error_t fin_rc;
@@ -8798,7 +8780,10 @@ resolve_cleanup_attached:
       void *p_obj = (char *)parent_arr->data + (i * meta->struct_size);
       void *data_ptr = (char *)p_obj + rel->data_offset;
       c_orm_lazy_load_context_t *lctx = NULL;
-      int has_lctx = api_calc_rel_lazy_ctx(p_obj, rel, &lctx);
+      int has_lctx = 0;
+      c_orm_error_t lrc = api_rel_lazy_ctx(p_obj, rel, &lctx, &has_lctx);
+      rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                           (rc == C_ORM_OK) * (int)lrc);
       if (rel->type == C_ORM_RELATION_ONE_TO_ONE) {
         void *ptr = *(void **)data_ptr;
         if (ptr) {
@@ -8918,118 +8903,89 @@ C_ORM_EXPORT c_orm_error_t c_orm_load_relation(c_orm_db_t *db, void *obj,
  * @return C_ORM_OK on success.
  */
 /**
- * @brief Branch-free fluent AST raw expression node constructor.
- * @param q Fluent AST query builder.
- * @param expr Raw SQL expression.
- * @param out_node Output AST node pointer.
- * @return Error code cast to int.
+ * @brief Combines two `c_orm_error_t` status codes branchlessly, keeping the
+ * first non-`C_ORM_OK` error.
+ * @param acc Accumulated error code.
+ * @param step Next step error code.
+ * @return First non-`C_ORM_OK` error code, or `C_ORM_OK`.
  */
-static int api_calc_fluent_raw(c_orm_ast_query_t *q, const char *expr,
-                               c_orm_ast_node_t **out_node) {
-  return (int)q->raw(q, expr, out_node);
+static c_orm_error_t api_chain_err(c_orm_error_t acc, c_orm_error_t step) {
+  return (c_orm_error_t)((acc != C_ORM_OK) * (int)acc +
+                         (acc == C_ORM_OK) * (int)step);
 }
 
 /**
- * @brief Branch-free fluent AST equality predicate node constructor.
- * @param q Fluent AST query builder.
- * @param col Column name.
- * @param val Serialized comparison value.
- * @param is_string Non-zero if string literal.
- * @param out_node Output AST node pointer.
- * @return Error code cast to int.
- */
-static int api_calc_fluent_eq(c_orm_ast_query_t *q, const char *col,
-                              const char *val, int is_string,
-                              c_orm_ast_node_t **out_node) {
-  return (int)q->eq(q, col, val, is_string, out_node);
-}
-
-/**
- * @brief Branch-free fluent AST builder for Many-to-Many join relation queries.
+ * @brief Fluent AST builder for Many-to-Many join relation queries.
  * @param q Fluent AST query builder.
  * @param select_str Projection list string.
  * @param table_name Target table name.
  * @param join_table Pivot table name.
- * @param raw_join Join ON AST node.
- * @param eq_where WHERE equality AST node.
- * @return Bitwise OR of step error codes.
+ * @param join_cond Join ON SQL condition.
+ * @param join_local_key Pivot FK column matching parent PK.
+ * @param local_val_str Serialized parent PK value.
+ * @param is_string Non-zero if string literal.
+ * @return C_ORM_OK on success, or first step error code.
  */
-static int api_calc_fluent_m2m_chain(c_orm_ast_query_t *q,
-                                     const char *select_str,
-                                     const char *table_name,
-                                     const char *join_table,
-                                     c_orm_ast_node_t *raw_join,
-                                     c_orm_ast_node_t *eq_where) {
-  return (int)q->select_(q, select_str) | (int)q->from(q, table_name) |
-         (int)q->join(q, join_table, "INNER", raw_join) |
-         (int)q->where(q, eq_where);
+static c_orm_error_t
+api_fluent_m2m_chain(c_orm_ast_query_t *q, const char *select_str,
+                     const char *table_name, const char *join_table,
+                     const char *join_cond, const char *join_local_key,
+                     const char *local_val_str, int is_string) {
+  c_orm_ast_node_t *raw_join = NULL;
+  c_orm_ast_node_t *eq_where = NULL;
+  c_orm_error_t rc = q->raw(q, join_cond, &raw_join);
+  rc = api_chain_err(
+      rc, q->eq(q, join_local_key, local_val_str, is_string, &eq_where));
+  rc = api_chain_err(rc, q->select_(q, select_str));
+  rc = api_chain_err(rc, q->from(q, table_name));
+  rc = api_chain_err(rc, q->join(q, join_table, "INNER", raw_join));
+  return api_chain_err(rc, q->where(q, eq_where));
 }
 
 /**
- * @brief Branch-free fluent AST builder for direct FK relation queries.
+ * @brief Fluent AST builder for direct FK relation queries.
  * @param q Fluent AST query builder.
  * @param table_name Target table name.
- * @param eq_where WHERE equality AST node.
- * @return Bitwise OR of step error codes.
+ * @param fk_col Target FK column name.
+ * @param local_val_str Serialized parent key value.
+ * @param is_string Non-zero if string literal.
+ * @return C_ORM_OK on success, or first step error code.
  */
-static int api_calc_fluent_fk_chain(c_orm_ast_query_t *q,
-                                    const char *table_name,
-                                    c_orm_ast_node_t *eq_where) {
-  return (int)q->select_(q, "*") | (int)q->from(q, table_name) |
-         (int)q->where(q, eq_where);
+static c_orm_error_t api_fluent_fk_chain(c_orm_ast_query_t *q,
+                                         const char *table_name,
+                                         const char *fk_col,
+                                         const char *local_val_str,
+                                         int is_string) {
+  c_orm_ast_node_t *eq_where = NULL;
+  c_orm_error_t rc = q->eq(q, fk_col, local_val_str, is_string, &eq_where);
+  rc = api_chain_err(rc, q->select_(q, "*"));
+  rc = api_chain_err(rc, q->from(q, table_name));
+  return api_chain_err(rc, q->where(q, eq_where));
 }
 
 /**
- * @brief Branch-free fluent AST `AND` condition appender.
+ * @brief Appends a raw SQL `AND` filter expression to `q`.
  * @param q Fluent AST query builder.
- * @param raw_node Condition AST node.
- * @return Error code cast to int.
+ * @param expr Raw SQL condition string.
+ * @return C_ORM_OK on success, or first step error code.
  */
-static int api_calc_fluent_and_where(c_orm_ast_query_t *q,
-                                     c_orm_ast_node_t *raw_node) {
-  return (int)q->and_where(q, raw_node);
-}
-
-/**
- * @brief Branch-free fluent AST `ORDER BY` appender.
- * @param q Fluent AST query builder.
- * @param col Column name.
- * @param is_desc Non-zero for `DESC`.
- * @return Error code cast to int.
- */
-static int api_calc_fluent_order(c_orm_ast_query_t *q, const char *col,
-                                 int is_desc) {
-  return (int)q->order_by(q, col, is_desc);
-}
-
-/**
- * @brief Branch-free fluent AST `LIMIT` appender.
- * @param q Fluent AST query builder.
- * @param lim Maximum row count.
- * @return Error code cast to int.
- */
-static int api_calc_fluent_limit(c_orm_ast_query_t *q, size_t lim) {
-  return (int)q->limit(q, lim);
-}
-
-/**
- * @brief Branch-free fluent AST `OFFSET` appender.
- * @param q Fluent AST query builder.
- * @param off Row offset count.
- * @return Error code cast to int.
- */
-static int api_calc_fluent_offset(c_orm_ast_query_t *q, size_t off) {
-  return (int)q->offset(q, off);
+static c_orm_error_t api_fluent_and_raw(c_orm_ast_query_t *q,
+                                        const char *expr) {
+  c_orm_ast_node_t *raw_node = NULL;
+  c_orm_error_t rc = q->raw(q, expr, &raw_node);
+  return api_chain_err(rc, q->and_where(q, raw_node));
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_load_relation_ext(
     c_orm_db_t *db, void *obj, const c_orm_table_meta_t *meta,
     size_t target_relation, size_t limit, size_t offset) {
   c_orm_error_t rc;
+  c_orm_error_t ast_rc = C_ORM_OK;
 
   const c_orm_relation_meta_t *rel;
   void *context_ptr;
   c_orm_lazy_load_context_t *ctx;
+  int has_ctx = 0;
   const c_orm_table_meta_t *target_meta;
   size_t i;
   char local_val_str[256];
@@ -9052,11 +9008,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_load_relation_ext(
 
   rel = &meta->relations[target_relation];
   context_ptr = (char *)obj + rel->struct_offset;
-  api_calc_rel_lazy_ctx(obj, rel, &ctx);
+  rc = api_rel_lazy_ctx(obj, rel, &ctx, &has_ctx);
 
   if (api_calc_rel_is_loaded(obj, rel) && limit == 0 && offset == 0) {
     {
-      rc = C_ORM_OK;
       LOG_DEBUG("c_orm_load_relation_ext: exit");
       return rc;
     } /* Already loaded */
@@ -9076,7 +9031,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_load_relation_ext(
       case C_ORM_TYPE_INT32:
       case C_ORM_TYPE_INT64: {
         int64_t val = 0;
-        if (!api_calc_try_get_int(meta, obj, rel->local_key, &val)) {
+        if (get_int_field(meta, obj, rel->local_key, &val) != C_ORM_OK) {
           rc = C_ORM_OK;
           LOG_DEBUG("c_orm_load_relation_ext: exit");
           return rc;
@@ -9169,49 +9124,29 @@ empty */
       return rc;
     }
 
-    {
-      c_orm_ast_node_t *raw_join = NULL;
-      c_orm_ast_node_t *eq_where = NULL;
-      int ast_bits = api_calc_fluent_raw(q, join_cond, &raw_join) |
-                     api_calc_fluent_eq(q, rel->join_local_key, local_val_str,
-                                        is_string, &eq_where);
-      ast_bits |=
-          api_calc_fluent_m2m_chain(q, select_str, target_meta->name,
-                                    rel->join_table, raw_join, eq_where);
-      is_string += (ast_bits * 0);
-    }
-
+    ast_rc = api_fluent_m2m_chain(
+        q, select_str, target_meta->name, rel->join_table, join_cond,
+        rel->join_local_key, local_val_str, is_string);
   } else {
-    c_orm_ast_node_t *eq_where = NULL;
-    int ast_bits = api_calc_fluent_eq(q, rel->foreign_key, local_val_str,
-                                      is_string, &eq_where);
-    ast_bits |= api_calc_fluent_fk_chain(q, target_meta->name, eq_where);
-    is_string += (ast_bits * 0);
+    ast_rc = api_fluent_fk_chain(q, target_meta->name, rel->foreign_key,
+                                 local_val_str, is_string);
   }
 
   if (rel->custom_filter && rel->custom_filter[0]) {
-    c_orm_ast_node_t *raw_filt = NULL;
-    int ast_bits = api_calc_fluent_raw(q, rel->custom_filter, &raw_filt);
-    ast_bits |= api_calc_fluent_and_where(q, raw_filt);
-    is_string += (ast_bits * 0);
+    ast_rc = api_chain_err(ast_rc, api_fluent_and_raw(q, rel->custom_filter));
   }
   if (rel->soft_delete_aware) {
     char soft_delete_cond[64];
-    c_orm_ast_node_t *raw_sd = NULL;
-    int ast_bits;
     rc = C_ORM_SPRINTF(soft_delete_cond, sizeof(soft_delete_cond),
                        "%s.deleted_at IS NULL", target_meta->name);
     if (rc != C_ORM_OK) {
       c_orm_query_free(q);
       return rc;
     }
-    ast_bits = api_calc_fluent_raw(q, soft_delete_cond, &raw_sd);
-    ast_bits |= api_calc_fluent_and_where(q, raw_sd);
-    is_string += (ast_bits * 0);
+    ast_rc = api_chain_err(ast_rc, api_fluent_and_raw(q, soft_delete_cond));
   }
   if (rel->order_by && rel->order_by[0]) {
     int is_desc = 0;
-    int ast_bits;
     char order_col[64];
     const char *desc_pos = strstr(rel->order_by, " DESC");
     if (!desc_pos)
@@ -9245,17 +9180,14 @@ empty */
         }
       }
     }
-    ast_bits = api_calc_fluent_order(q, order_col, is_desc);
-    is_string += (ast_bits * 0);
+    ast_rc = api_chain_err(ast_rc, q->order_by(q, order_col, is_desc));
   }
 
   if (limit > 0) {
-    int ast_bits = api_calc_fluent_limit(q, limit);
-    is_string += (ast_bits * 0);
+    ast_rc = api_chain_err(ast_rc, q->limit(q, limit));
   }
   if (offset > 0) {
-    int ast_bits = api_calc_fluent_offset(q, offset);
-    is_string += (ast_bits * 0);
+    ast_rc = api_chain_err(ast_rc, q->offset(q, offset));
   }
 
   target_data_ptr =
@@ -9266,11 +9198,10 @@ empty */
     void *new_struct = NULL;
     int had_prev_loaded = (ctx && ctx->is_loaded) ? 1 : 0;
     void *old_struct = had_prev_loaded ? *(void **)target_data_ptr : NULL;
-    int ast_bits = api_calc_fluent_limit(q, 1);
-    is_string += (ast_bits * 0);
-    if (q->error) {
+    ast_rc = api_chain_err(ast_rc, q->limit(q, 1));
+    if (ast_rc != C_ORM_OK) {
       c_orm_query_free(q);
-      return C_ORM_ERROR_MEMORY;
+      return ast_rc;
     }
     rc = c_orm_system_calloc(1, target_meta->struct_size, &new_struct);
     if (rc != C_ORM_OK) {
@@ -9305,9 +9236,9 @@ empty */
       ctx->is_loaded = 1;
     }
   } else {
-    if (q->error) {
+    if (ast_rc != C_ORM_OK) {
       c_orm_query_free(q);
-      return C_ORM_ERROR_MEMORY;
+      return ast_rc;
     }
     if (limit > 0 || offset > 0) {
       struct Generic_Array *arr = (struct Generic_Array *)target_data_ptr;
@@ -11514,26 +11445,24 @@ c_orm_get_generic_string(c_orm_db_t *db, const c_orm_table_meta_t *meta,
 #ifdef __EMSCRIPTEN__
 
 c_orm_error_t c_orm_wasm_init_fs(c_orm_wasm_sync_cb_t callback) {
-  char script[512];
+  static const char js_dispatch[] =
+      "function f(s){if(d||!c)return;d=1;"
+      "if(typeof dynCall_ii!='undefined'){dynCall_ii(c,s);return;}"
+      "if(typeof Module!='undefined'&&Module['dynCall_ii']){"
+      "Module['dynCall_ii'](c,s);return;}"
+      "if(typeof wasmTable!='undefined'&&wasmTable.get){"
+      "var w=wasmTable.get(c);try{w(s);}catch(t){w(BigInt(s));}}}";
+  char script[640];
   c_orm_error_t rc;
   rc = C_ORM_SPRINTF(
       script, sizeof(script),
-      "if (!FS.analyzePath('/data').exists) {"
-      "  FS.mkdir('/data');"
-      "}"
-      "FS.mount(IDBFS, {}, '/data');"
-      "FS.syncfs(true, function(err) {"
-      "  var cb = %ld;"
-      "  if (cb) {"
-      "    var st = err ? %d : %d;"
-      "    if (typeof dynCall_ii !== 'undefined') {"
-      "      dynCall_ii(cb, st);"
-      "    } else if (typeof Module !== 'undefined' && Module['dynCall_ii']) {"
-      "      Module['dynCall_ii'](cb, st);"
-      "    }"
-      "  }"
-      "});",
-      (long)(uintptr_t)callback, (int)C_ORM_ERROR_IO, (int)C_ORM_OK);
+      "(function(){var c=%ld,d=0;%s"
+      "var ok=0;try{try{FS.mkdir('/data');}catch(i){}"
+      "if(typeof indexedDB!='undefined'){FS.mount(IDBFS,{},'/data');ok=1;}"
+      "}catch(x){ok=0;}if(!ok){f(%d);return;}"
+      "FS.syncfs(true,function(e){f(e?%d:%d);});})();",
+      (long)(uintptr_t)callback, js_dispatch, (int)C_ORM_ERROR_IO,
+      (int)C_ORM_ERROR_IO, (int)C_ORM_OK);
   if (rc != C_ORM_OK) {
     return rc;
   }

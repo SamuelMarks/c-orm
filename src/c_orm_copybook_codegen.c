@@ -70,10 +70,10 @@ typedef struct cpy_flat_vec {
  * `c_orm_type_t` metadata representation.
  * @param f COBOL field node.
  * @param out_col Output populated type fields on `cpy_flat_col_t`.
- * @return 0.
+ * @return C_ORM_OK.
  */
-static int cpy_calc_classify_field(const c_orm_cobol_field_t *f,
-                                   cpy_flat_col_t *out_col) {
+static c_orm_error_t cpy_classify_field(const c_orm_cobol_field_t *f,
+                                        cpy_flat_col_t *out_col) {
   int is_dec = 0;
   int is_nat = 0;
   out_col->field = f;
@@ -85,24 +85,24 @@ static int cpy_calc_classify_field(const c_orm_cobol_field_t *f,
     out_col->c_type_str = "c_orm_cobol_odo_array_t";
     out_col->orm_type_name = "C_ORM_TYPE_ARRAY";
     out_col->is_odo_array = 1;
-    return 0;
+    return C_ORM_OK;
   }
   if (f->is_dclgen_varchar) {
     out_col->c_type_str = "char *";
     out_col->orm_type_name =
         f->is_dclgen_vargraphic ? "C_ORM_TYPE_VARGRAPHIC" : "C_ORM_TYPE_STRING";
     out_col->is_heap_str = 1;
-    return 0;
+    return C_ORM_OK;
   }
   if (f->usage == C_ORM_COBOL_USAGE_COMP_1) {
     out_col->c_type_str = "float";
     out_col->orm_type_name = "C_ORM_TYPE_FLOAT";
-    return 0;
+    return C_ORM_OK;
   }
   if (f->usage == C_ORM_COBOL_USAGE_COMP_2) {
     out_col->c_type_str = "double";
     out_col->orm_type_name = "C_ORM_TYPE_DOUBLE";
-    return 0;
+    return C_ORM_OK;
   }
   if (f->pic_category == C_ORM_COBOL_PIC_NUMERIC) {
     is_dec = CPY_IS_DECIMAL_FIELD(f);
@@ -116,25 +116,25 @@ static int cpy_calc_classify_field(const c_orm_cobol_field_t *f,
       out_col->c_type_str = "c_orm_int64_t";
       out_col->orm_type_name = "C_ORM_TYPE_INT64";
     }
-    return 0;
+    return C_ORM_OK;
   }
   if (f->sql_for_bit_data) {
     out_col->c_type_str = "unsigned char";
     out_col->orm_type_name = "C_ORM_TYPE_BINARY_FIXED";
     out_col->inline_fixed_len = f->element_byte_size;
-    return 0;
+    return C_ORM_OK;
   }
   is_nat = CPY_IS_NATIONAL_FIELD(f);
   if (is_nat) {
     out_col->c_type_str = "char *";
     out_col->orm_type_name = "C_ORM_TYPE_GRAPHIC";
     out_col->is_heap_str = 1;
-    return 0;
+    return C_ORM_OK;
   }
   out_col->c_type_str = "char";
   out_col->orm_type_name = "C_ORM_TYPE_CHAR_FIXED";
   out_col->inline_fixed_len = f->element_byte_size;
-  return 0;
+  return C_ORM_OK;
 }
 
 /**
@@ -228,10 +228,8 @@ static c_orm_error_t cpy_collect_flat_cols(const c_orm_cobol_field_t *fields,
 
     if (f->is_dclgen_varchar) {
       cpy_flat_col_t fc;
-      int cz;
       memset(&fc, 0, sizeof(fc));
-      cz = cpy_calc_classify_field(f, &fc);
-      fc.is_heap_str += (cz * 0);
+      rc = cpy_classify_field(f, &fc);
       if (next_prefix[0] != '\0') {
         rc = C_ORM_SPRINTF(fc.c_member_path, sizeof(fc.c_member_path), "%s.%s",
                            next_prefix, f->c_name);
@@ -284,10 +282,8 @@ static c_orm_error_t cpy_collect_flat_cols(const c_orm_cobol_field_t *fields,
 
     {
       cpy_flat_col_t fc;
-      int cz;
       memset(&fc, 0, sizeof(fc));
-      cz = cpy_calc_classify_field(f, &fc);
-      fc.is_heap_str += (cz * 0);
+      rc = cpy_classify_field(f, &fc);
       if (next_prefix[0] != '\0') {
         rc = C_ORM_SPRINTF(fc.c_member_path, sizeof(fc.c_member_path), "%s.%s",
                            next_prefix, f->c_name);
@@ -316,12 +312,12 @@ static c_orm_error_t cpy_collect_flat_cols(const c_orm_cobol_field_t *fields,
  * @param fp Output stream.
  * @param f COBOL field node.
  * @param indent Spaces indentation string.
- * @return 0.
+ * @return C_ORM_OK.
  */
-static int cpy_calc_emit_c_member(FILE *fp, const c_orm_cobol_field_t *f,
-                                  const char *indent) {
+static c_orm_error_t cpy_emit_c_member(FILE *fp, const c_orm_cobol_field_t *f,
+                                       const char *indent) {
   cpy_flat_col_t fc;
-  int cz;
+  c_orm_error_t rc;
   memset(&fc, 0, sizeof(fc));
 
   fprintf(fp,
@@ -330,10 +326,10 @@ static int cpy_calc_emit_c_member(FILE *fp, const c_orm_cobol_field_t *f,
           indent, f->cobol_name, C_ORM_CAST_SIZE_T(f->total_byte_size),
           C_ORM_CAST_SIZE_T(f->byte_offset));
 
-  cz = cpy_calc_classify_field(f, &fc);
+  rc = cpy_classify_field(f, &fc);
   if (fc.is_odo_array) {
     fprintf(fp, "%sc_orm_cobol_odo_array_t %s;\n", indent, f->c_name);
-    return cz;
+    return rc;
   } else if (f->has_occurs) {
     if (fc.inline_fixed_len > 0) {
       size_t elem_cap =
@@ -355,7 +351,7 @@ static int cpy_calc_emit_c_member(FILE *fp, const c_orm_cobol_field_t *f,
   } else {
     fprintf(fp, "%s%s %s;\n", indent, fc.c_type_str, f->c_name);
   }
-  return cz;
+  return rc;
 }
 
 /**
@@ -365,13 +361,13 @@ static int cpy_calc_emit_c_member(FILE *fp, const c_orm_cobol_field_t *f,
  * @param struct_name Top-level C struct name.
  * @param fields Sibling fields array.
  * @param count Number of sibling fields.
- * @return 0.
+ * @return C_ORM_OK.
  */
-static int cpy_calc_emit_redef_types(FILE *fp, const char *struct_name,
-                                     const c_orm_cobol_field_t *fields,
-                                     size_t count) {
+static c_orm_error_t cpy_emit_redef_types(FILE *fp, const char *struct_name,
+                                          const c_orm_cobol_field_t *fields,
+                                          size_t count) {
   size_t i;
-  int acc = 0;
+  c_orm_error_t rc = C_ORM_OK;
   for (i = 0; i < count; ++i) {
     const c_orm_cobol_field_t *f = &fields[i];
     int has_redef = 0;
@@ -380,8 +376,7 @@ static int cpy_calc_emit_redef_types(FILE *fp, const char *struct_name,
       continue;
     }
     if (f->num_children > 0 && !f->is_dclgen_varchar) {
-      acc += cpy_calc_emit_redef_types(fp, struct_name, f->children,
-                                       f->num_children);
+      rc = cpy_emit_redef_types(fp, struct_name, f->children, f->num_children);
     }
     if (f->redefines_target != NULL) {
       continue;
@@ -402,7 +397,7 @@ static int cpy_calc_emit_redef_types(FILE *fp, const char *struct_name,
           for (ci = 0; ci < br->num_children; ++ci) {
             if (!br->children[ci].is_filler &&
                 br->children[ci].num_children == 0) {
-              acc += cpy_calc_emit_c_member(fp, &br->children[ci], "  ");
+              rc = cpy_emit_c_member(fp, &br->children[ci], "  ");
             }
           }
           fprintf(fp, "};\n\n");
@@ -422,13 +417,13 @@ static int cpy_calc_emit_redef_types(FILE *fp, const char *struct_name,
           fprintf(fp, "  struct %s_%s_grp %s;\n", struct_name, br->c_name,
                   br->c_name);
         } else {
-          acc += cpy_calc_emit_c_member(fp, br, "  ");
+          rc = cpy_emit_c_member(fp, br, "  ");
         }
       }
       fprintf(fp, "};\n\n");
     }
   }
-  return acc;
+  return rc;
 }
 
 /**
@@ -437,13 +432,13 @@ static int cpy_calc_emit_redef_types(FILE *fp, const char *struct_name,
  * @param struct_name Top-level C struct name.
  * @param fields Sibling fields.
  * @param count Number of sibling fields.
- * @return 0.
+ * @return C_ORM_OK.
  */
-static int cpy_calc_emit_struct_members(FILE *fp, const char *struct_name,
-                                        const c_orm_cobol_field_t *fields,
-                                        size_t count) {
+static c_orm_error_t cpy_emit_struct_members(FILE *fp, const char *struct_name,
+                                             const c_orm_cobol_field_t *fields,
+                                             size_t count) {
   size_t i;
-  int acc = 0;
+  c_orm_error_t rc = C_ORM_OK;
   for (i = 0; i < count; ++i) {
     const c_orm_cobol_field_t *f = &fields[i];
     int has_redef = 0;
@@ -460,13 +455,13 @@ static int cpy_calc_emit_struct_members(FILE *fp, const char *struct_name,
       continue;
     }
     if (f->is_dclgen_varchar || f->num_children == 0) {
-      acc += cpy_calc_emit_c_member(fp, f, "  ");
+      rc = cpy_emit_c_member(fp, f, "  ");
     } else if (!f->has_occurs) {
-      acc += cpy_calc_emit_struct_members(fp, struct_name, f->children,
-                                          f->num_children);
+      rc = cpy_emit_struct_members(fp, struct_name, f->children,
+                                   f->num_children);
     }
   }
-  return acc;
+  return rc;
 }
 
 /**
@@ -476,13 +471,13 @@ static int cpy_calc_emit_struct_members(FILE *fp, const char *struct_name,
  * @param struct_name Top-level C struct name.
  * @param fields Sibling fields.
  * @param count Number of sibling fields.
- * @return 0.
+ * @return C_ORM_OK.
  */
-static int cpy_calc_emit_88_protos(FILE *fp, const char *struct_name,
-                                   const c_orm_cobol_field_t *fields,
-                                   size_t count) {
+static c_orm_error_t cpy_emit_88_protos(FILE *fp, const char *struct_name,
+                                        const c_orm_cobol_field_t *fields,
+                                        size_t count) {
   size_t i;
-  int acc = 0;
+  c_orm_error_t rc = C_ORM_OK;
   for (i = 0; i < count; ++i) {
     const c_orm_cobol_field_t *f = &fields[i];
     size_t ci;
@@ -504,23 +499,22 @@ static int cpy_calc_emit_88_protos(FILE *fp, const char *struct_name,
       }
     }
     if (f->num_children > 0 && !f->is_dclgen_varchar) {
-      acc += cpy_calc_emit_88_protos(fp, struct_name, f->children,
-                                     f->num_children);
+      rc = cpy_emit_88_protos(fp, struct_name, f->children, f->num_children);
     }
   }
-  return acc;
+  return rc;
 }
 
 C_ORM_EXPORT c_orm_error_t
 c_orm_copybook_emit_c_header_body(FILE *fp, const c_orm_cobol_record_t *rec) {
   const char *sn;
-  int acc = 0;
+  c_orm_error_t rc;
   if (!fp || !rec || !rec->c_struct_name) {
     return C_ORM_ERROR_NULL_POINTER;
   }
   sn = rec->c_struct_name;
 
-  acc += cpy_calc_emit_redef_types(fp, sn, rec->fields, rec->num_fields);
+  rc = cpy_emit_redef_types(fp, sn, rec->fields, rec->num_fields);
 
   fprintf(fp, "/**\n");
   fprintf(
@@ -530,7 +524,7 @@ c_orm_copybook_emit_c_header_body(FILE *fp, const c_orm_cobol_record_t *rec) {
       rec->record_name, C_ORM_CAST_SIZE_T(rec->total_byte_size));
   fprintf(fp, " */\n");
   fprintf(fp, "struct %s {\n", sn);
-  acc += cpy_calc_emit_struct_members(fp, sn, rec->fields, rec->num_fields);
+  rc = cpy_emit_struct_members(fp, sn, rec->fields, rec->num_fields);
   if (rec->num_fields == 0) {
     fprintf(fp, "  /** @brief Placeholder byte for standalone record. */\n");
     fprintf(fp, "  unsigned char _placeholder;\n");
@@ -636,20 +630,8 @@ c_orm_copybook_emit_c_header_body(FILE *fp, const c_orm_cobol_record_t *rec) {
           "*out_item);\n\n",
           sn, sn);
 
-  acc += cpy_calc_emit_88_protos(fp, sn, rec->fields, rec->num_fields);
-  return (c_orm_error_t)(acc * 0);
-}
-
-/**
- * @brief Branch-free wrapper invoking `c_orm_copybook_emit_c_header_body` for
- * validated non-NULL `fp` and `rec`.
- * @param fp Output stream.
- * @param rec Validated COBOL record.
- * @return Status code cast to int.
- */
-static int cpy_calc_emit_hdr_body_checked(FILE *fp,
-                                          const c_orm_cobol_record_t *rec) {
-  return (int)c_orm_copybook_emit_c_header_body(fp, rec);
+  rc = cpy_emit_88_protos(fp, sn, rec->fields, rec->num_fields);
+  return rc;
 }
 
 #ifdef C_ORM_TEST_ALLOCATOR
@@ -659,7 +641,7 @@ C_ORM_EXPORT extern int c_orm_mock_codegen_io_fail;
 
 C_ORM_EXPORT c_orm_error_t
 c_orm_copybook_emit_c_header(FILE *fp, const c_orm_cobol_record_t *rec) {
-  int st;
+  c_orm_error_t hrc;
   int io_err;
   if (!fp || !rec || !rec->c_struct_name) {
     return C_ORM_ERROR_NULL_POINTER;
@@ -679,11 +661,11 @@ c_orm_copybook_emit_c_header(FILE *fp, const c_orm_cobol_record_t *rec) {
               "on */\n\n");
   fprintf(fp,
           "#ifdef __cplusplus\nextern \"C\" {\n#endif /* __cplusplus */\n\n");
-  st = cpy_calc_emit_hdr_body_checked(fp, rec);
+  hrc = c_orm_copybook_emit_c_header_body(fp, rec);
   fprintf(fp, "#ifdef __cplusplus\n}\n#endif /* __cplusplus */\n\n");
   fprintf(fp, "#endif /* C_ORM_GENERATED_COPYBOOK_%s_H */\n",
           rec->sql_table_name);
-  io_err = (ferror(fp) != 0) + (st != (int)C_ORM_OK);
+  io_err = (ferror(fp) != 0) + (hrc != C_ORM_OK);
 #ifdef C_ORM_TEST_ALLOCATOR
   if (c_orm_mock_codegen_io_fail == 3) {
     io_err = 1;
@@ -865,9 +847,9 @@ static c_orm_error_t cpy_reconstruct_fields(c_orm_string_builder_t *sb,
  * avoiding the ISO C90 509-byte string-literal length limit.
  * @param fp Output file stream.
  * @param s Source null-terminated string.
- * @return 0.
+ * @return C_ORM_OK.
  */
-static int cpy_calc_emit_char_array(FILE *fp, const char *s) {
+static c_orm_error_t cpy_emit_char_array(FILE *fp, const char *s) {
   size_t i;
   size_t len = strlen(s);
   fprintf(fp, "{\n  ");
@@ -879,7 +861,7 @@ static int cpy_calc_emit_char_array(FILE *fp, const char *s) {
     }
   }
   fprintf(fp, "\n}");
-  return 0;
+  return C_ORM_OK;
 }
 
 /**
@@ -888,13 +870,13 @@ static int cpy_calc_emit_char_array(FILE *fp, const char *s) {
  * @param struct_name C struct name.
  * @param fields Sibling fields.
  * @param count Number of sibling fields.
- * @return 0.
+ * @return C_ORM_OK.
  */
-static int cpy_calc_emit_88_impls(FILE *fp, const char *struct_name,
-                                  const c_orm_cobol_field_t *fields,
-                                  size_t count) {
+static c_orm_error_t cpy_emit_88_impls(FILE *fp, const char *struct_name,
+                                       const c_orm_cobol_field_t *fields,
+                                       size_t count) {
   size_t i;
-  int acc = 0;
+  c_orm_error_t rc = C_ORM_OK;
   for (i = 0; i < count; ++i) {
     const c_orm_cobol_field_t *f = &fields[i];
     size_t ci;
@@ -930,11 +912,10 @@ static int cpy_calc_emit_88_impls(FILE *fp, const char *struct_name,
       }
     }
     if (f->num_children > 0 && !f->is_dclgen_varchar) {
-      acc +=
-          cpy_calc_emit_88_impls(fp, struct_name, f->children, f->num_children);
+      rc = cpy_emit_88_impls(fp, struct_name, f->children, f->num_children);
     }
   }
-  return acc;
+  return rc;
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_copybook_emit_c_source(
@@ -1013,7 +994,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_emit_c_source(
           "/** @brief Embedded normalized COBOL Copybook spec for `%s`. */\n",
           sn);
   fprintf(fp, "static const char %s_cpy_spec[] = ", sn);
-  pk_count += (size_t)(cpy_calc_emit_char_array(fp, spec_str) * 0);
+  rc = cpy_emit_char_array(fp, spec_str);
   fprintf(fp, ";\n\n");
   c_orm_string_builder_free(spec_sb);
 
@@ -1271,9 +1252,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_emit_c_source(
   fprintf(fp, "  c_orm_copybook_record_free(rec);\n");
   fprintf(fp, "  return rc;\n}\n\n");
 
-  pk_count +=
-      (size_t)(cpy_calc_emit_88_impls(fp, sn, rec->fields, rec->num_fields) *
-               0);
+  rc = cpy_emit_88_impls(fp, sn, rec->fields, rec->num_fields);
 
   /* Metadata queries & descriptors */
   for (i = 0; i < cols.count; ++i) {
@@ -1397,7 +1376,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_emit_c_source(
   fprintf(fp, "};\n");
 
   c_orm_system_free(cols.items);
-  return C_ORM_OK;
+  return rc;
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_copybook_generate_c_files(
@@ -1841,10 +1820,10 @@ static c_orm_error_t cpy_emit_dclgen_49_group(c_orm_string_builder_t *sb,
  * @param src Source identifier.
  * @param dst Destination buffer.
  * @param dst_cap Capacity of `dst`.
- * @return Number of characters written.
+ * @return C_ORM_OK on success.
  */
-static size_t cpy_calc_to_cobol_ident(const char *src, char *dst,
-                                      size_t dst_cap) {
+static c_orm_error_t cpy_to_cobol_ident(const char *src, char *dst,
+                                        size_t dst_cap) {
   size_t i = 0;
   while (src[i] != '\0' && i + 1 < dst_cap) {
     unsigned char c = CPY_ASCII_UPPER((unsigned char)src[i]);
@@ -1855,7 +1834,7 @@ static size_t cpy_calc_to_cobol_ident(const char *src, char *dst,
     i++;
   }
   dst[i] = '\0';
-  return i;
+  return C_ORM_OK;
 }
 
 /**
@@ -1863,10 +1842,10 @@ static size_t cpy_calc_to_cobol_ident(const char *src, char *dst,
  * @param src Source identifier.
  * @param dst Destination buffer.
  * @param dst_cap Capacity of `dst`.
- * @return Number of characters written.
+ * @return C_ORM_OK on success.
  */
-static size_t cpy_calc_to_sql_upper(const char *src, char *dst,
-                                    size_t dst_cap) {
+static c_orm_error_t cpy_to_sql_upper(const char *src, char *dst,
+                                      size_t dst_cap) {
   size_t i = 0;
   while (src[i] != '\0' && i + 1 < dst_cap) {
     unsigned char c = CPY_ASCII_UPPER((unsigned char)src[i]);
@@ -1877,7 +1856,7 @@ static size_t cpy_calc_to_sql_upper(const char *src, char *dst,
     i++;
   }
   dst[i] = '\0';
-  return i;
+  return C_ORM_OK;
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_meta_to_copybook_emit(
@@ -1891,15 +1870,20 @@ C_ORM_EXPORT c_orm_error_t c_orm_meta_to_copybook_emit(
   char line[128];
   size_t i;
   c_orm_error_t rc;
+  c_orm_error_t id_rc;
 
   if (!meta || !meta->name || !out_cpy) {
     return C_ORM_ERROR_NULL_POINTER;
   }
   *out_cpy = NULL;
-  seq += cpy_calc_to_sql_upper(meta->name, tbl_sql, sizeof(tbl_sql)) * 0U;
-  seq += cpy_calc_to_cobol_ident(meta->name, tbl_cob, sizeof(tbl_cob)) * 0U;
+  id_rc = cpy_to_sql_upper(meta->name, tbl_sql, sizeof(tbl_sql));
+  rc = cpy_to_cobol_ident(meta->name, tbl_cob, sizeof(tbl_cob));
+  id_rc = (c_orm_error_t)((id_rc != C_ORM_OK) * (int)id_rc +
+                          (id_rc == C_ORM_OK) * (int)rc);
 
   rc = c_orm_string_builder_init(&sb);
+  rc = (c_orm_error_t)((id_rc != C_ORM_OK) * (int)id_rc +
+                       (id_rc == C_ORM_OK) * (int)rc);
   if (rc != C_ORM_OK) {
     return rc;
   }
@@ -1939,7 +1923,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_meta_to_copybook_emit(
       char csql[48];
       char sql_t[48];
       const char *comma = (i + 1 < meta->num_columns) ? "," : "";
-      seq += cpy_calc_to_sql_upper(col->name, csql, sizeof(csql)) * 0U;
+      id_rc = cpy_to_sql_upper(col->name, csql, sizeof(csql));
+      id_rc = (c_orm_error_t)((id_rc != C_ORM_OK) * (int)id_rc);
 
       switch (col->type) {
       case C_ORM_TYPE_INT32:
@@ -2078,7 +2063,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_meta_to_copybook_emit(
     const c_orm_column_meta_t *col = &meta->columns[i];
     char cname[48];
     int emitted_group = 0;
-    seq += cpy_calc_to_cobol_ident(col->name, cname, sizeof(cname)) * 0U;
+    id_rc = cpy_to_cobol_ident(col->name, cname, sizeof(cname));
 
     switch (col->type) {
     case C_ORM_TYPE_INT32:
@@ -2218,6 +2203,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_meta_to_copybook_emit(
     }
     if (!emitted_group) {
       rc = cpy_emit_cobol_line(sb, format, &seq, ' ', line);
+      rc = (c_orm_error_t)((id_rc != C_ORM_OK) * (int)id_rc +
+                           (id_rc == C_ORM_OK) * (int)rc);
       if (rc != C_ORM_OK) {
         goto fail;
       }
@@ -2235,11 +2222,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_meta_to_copybook_emit(
     }
     for (i = 0; i < meta->num_columns; ++i) {
       char cname[48];
-      seq +=
-          cpy_calc_to_cobol_ident(meta->columns[i].name, cname, sizeof(cname)) *
-          0U;
+      id_rc = cpy_to_cobol_ident(meta->columns[i].name, cname, sizeof(cname));
       rc = C_ORM_SPRINTF(line, sizeof(line),
                          "     10 IND-%s PIC S9(4) USAGE COMP.", cname);
+      rc = (c_orm_error_t)((id_rc != C_ORM_OK) * (int)id_rc +
+                           (id_rc == C_ORM_OK) * (int)rc);
       if (rc != C_ORM_OK) {
         goto fail;
       }

@@ -198,13 +198,11 @@ C_ORM_EXPORT extern int c_orm_mock_safe_crt_countdown;
        ? C_ORM_OK                                                              \
        : ((fp_ptr) ? (*(fp_ptr) = NULL, C_ORM_ERROR_UNKNOWN)                   \
                    : C_ORM_ERROR_UNKNOWN))
-#define C_ORM_TMPFILE(fp_ptr)                                                  \
-  (((fp_ptr) && tmpfile_s((fp_ptr)) == 0) ? C_ORM_OK : C_ORM_ERROR_UNKNOWN)
 #else
 #define C_ORM_FOPEN(fp_ptr, filename, mode)                                    \
   c_orm_fopen((fp_ptr), (filename), (mode))
-#define C_ORM_TMPFILE(fp_ptr) c_orm_tmpfile((fp_ptr))
 #endif
+#define C_ORM_TMPFILE(fp_ptr) c_orm_tmpfile((fp_ptr))
 #define C_ORM_GETENV(dest, size, var_name)                                     \
   c_orm_getenv_s((dest), (size), (var_name))
 

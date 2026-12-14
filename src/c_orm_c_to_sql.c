@@ -1490,10 +1490,10 @@ cdd_c_meta_topological_sort(const cdd_c_meta_t **schemas, size_t num_schemas,
  *
  * @param col_type Source ORM column type.
  * @param out_str Output borrowed string literal.
- * @return 0.
+ * @return C_ORM_OK.
  */
-static int c_to_sql_calc_col_cdd_str(c_orm_type_t col_type,
-                                     const char **out_str) {
+static c_orm_error_t c_to_sql_col_cdd_str(c_orm_type_t col_type,
+                                          const char **out_str) {
   switch (col_type) {
   case C_ORM_TYPE_INT32:
   case C_ORM_TYPE_BOOL:
@@ -1545,7 +1545,7 @@ static int c_to_sql_calc_col_cdd_str(c_orm_type_t col_type,
     *out_str = "C_ORM_TYPE_STRING";
     break;
   }
-  return 0;
+  return C_ORM_OK;
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_table_meta_to_cdd_meta(
@@ -1577,95 +1577,114 @@ C_ORM_EXPORT c_orm_error_t c_orm_table_meta_to_cdd_meta(
       return rc;
     }
     for (i = 0; i < table_meta->num_columns; i++) {
-      int z = c_to_sql_calc_col_cdd_str(table_meta->columns[i].type,
-                                        &props[i].type);
+      rc = c_to_sql_col_cdd_str(table_meta->columns[i].type, &props[i].type);
       props[i].name = table_meta->columns[i].name;
-      props[i].offset = table_meta->columns[i].offset + (size_t)(z * 0);
+      props[i].offset = table_meta->columns[i].offset;
       props[i].is_secure = table_meta->columns[i].is_secure ? 1 : 0;
     }
     cm->props = props;
   }
 
   *out_cdd_meta = cm;
-  return C_ORM_OK;
+  return rc;
 }
 
 /**
- * @brief Maps a `cdd_c_prop_meta_t` type string to `c_orm_type_t` integer code.
+ * @brief Maps a `cdd_c_prop_meta_t` type string to `c_orm_type_t`.
  *
  * @param type_str Source type string.
- * @return Mapped `c_orm_type_t` cast to `int`.
+ * @param out_type Output mapped `c_orm_type_t`.
+ * @return C_ORM_OK.
  */
-static int c_to_sql_calc_cdd_col_type(const char *type_str) {
+static c_orm_error_t c_to_sql_cdd_col_type(const char *type_str,
+                                           c_orm_type_t *out_type) {
   if (!type_str) {
-    return (int)C_ORM_TYPE_STRING;
+    *out_type = C_ORM_TYPE_STRING;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_INT32") == 0 ||
       strcmp(type_str, "int") == 0 || strcmp(type_str, "int32_t") == 0) {
-    return (int)C_ORM_TYPE_INT32;
+    *out_type = C_ORM_TYPE_INT32;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_INT64") == 0 ||
       strcmp(type_str, "int64_t") == 0 || strcmp(type_str, "bigint") == 0) {
-    return (int)C_ORM_TYPE_INT64;
+    *out_type = C_ORM_TYPE_INT64;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_FLOAT") == 0 ||
       strcmp(type_str, "float") == 0) {
-    return (int)C_ORM_TYPE_FLOAT;
+    *out_type = C_ORM_TYPE_FLOAT;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_DOUBLE") == 0 ||
       strcmp(type_str, "double") == 0) {
-    return (int)C_ORM_TYPE_DOUBLE;
+    *out_type = C_ORM_TYPE_DOUBLE;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_BOOL") == 0 ||
       strcmp(type_str, "bool") == 0) {
-    return (int)C_ORM_TYPE_BOOL;
+    *out_type = C_ORM_TYPE_BOOL;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_BLOB") == 0 ||
       strcmp(type_str, "blob") == 0) {
-    return (int)C_ORM_TYPE_BLOB;
+    *out_type = C_ORM_TYPE_BLOB;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_DECIMAL") == 0 ||
       strcmp(type_str, "decimal") == 0 ||
       strcmp(type_str, "c_orm_decimal_t") == 0) {
-    return (int)C_ORM_TYPE_DECIMAL;
+    *out_type = C_ORM_TYPE_DECIMAL;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_DECFLOAT") == 0 ||
       strcmp(type_str, "decfloat") == 0) {
-    return (int)C_ORM_TYPE_DECFLOAT;
+    *out_type = C_ORM_TYPE_DECFLOAT;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_CHAR_FIXED") == 0 ||
       strcmp(type_str, "char_fixed") == 0) {
-    return (int)C_ORM_TYPE_CHAR_FIXED;
+    *out_type = C_ORM_TYPE_CHAR_FIXED;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_GRAPHIC") == 0 ||
       strcmp(type_str, "graphic") == 0) {
-    return (int)C_ORM_TYPE_GRAPHIC;
+    *out_type = C_ORM_TYPE_GRAPHIC;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_VARGRAPHIC") == 0 ||
       strcmp(type_str, "vargraphic") == 0) {
-    return (int)C_ORM_TYPE_VARGRAPHIC;
+    *out_type = C_ORM_TYPE_VARGRAPHIC;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_BINARY_FIXED") == 0 ||
       strcmp(type_str, "binary_fixed") == 0) {
-    return (int)C_ORM_TYPE_BINARY_FIXED;
+    *out_type = C_ORM_TYPE_BINARY_FIXED;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_VARBINARY") == 0 ||
       strcmp(type_str, "varbinary") == 0) {
-    return (int)C_ORM_TYPE_VARBINARY;
+    *out_type = C_ORM_TYPE_VARBINARY;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_DATE") == 0 ||
       strcmp(type_str, "date") == 0) {
-    return (int)C_ORM_TYPE_DATE;
+    *out_type = C_ORM_TYPE_DATE;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_TIME") == 0 ||
       strcmp(type_str, "time") == 0) {
-    return (int)C_ORM_TYPE_TIME;
+    *out_type = C_ORM_TYPE_TIME;
+    return C_ORM_OK;
   }
   if (strcmp(type_str, "C_ORM_TYPE_TIMESTAMP") == 0 ||
       strcmp(type_str, "timestamp") == 0) {
-    return (int)C_ORM_TYPE_TIMESTAMP;
+    *out_type = C_ORM_TYPE_TIMESTAMP;
+    return C_ORM_OK;
   }
-  return (int)C_ORM_TYPE_STRING;
+  *out_type = C_ORM_TYPE_STRING;
+  return C_ORM_OK;
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_free_cdd_meta(cdd_c_meta_t *cdd_meta) {
@@ -1709,8 +1728,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_cdd_meta_to_table_meta(
     }
     for (i = 0; i < cdd_meta->num_props; ++i) {
       cols[i].name = cdd_meta->props[i].name;
-      cols[i].type =
-          (c_orm_type_t)c_to_sql_calc_cdd_col_type(cdd_meta->props[i].type);
+      rc = c_to_sql_cdd_col_type(cdd_meta->props[i].type, &cols[i].type);
       cols[i].offset = cdd_meta->props[i].offset;
       cols[i].is_pk = (cdd_meta->props[i].name &&
                        strcmp(cdd_meta->props[i].name, "id") == 0)
@@ -1723,7 +1741,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_cdd_meta_to_table_meta(
   }
 
   *out_table_meta = tm;
-  return C_ORM_OK;
+  return rc;
 }
 
 C_ORM_EXPORT c_orm_error_t

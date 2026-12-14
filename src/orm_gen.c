@@ -23,10 +23,12 @@
  * @brief Extracts a JSON_Object from a parsed JSON_Value if it is an object.
  * @param val Parsed JSON value.
  * @param out_obj Output JSON object pointer.
- * @return 1 if `val` is a JSON object, 0 otherwise.
+ * @return C_ORM_OK if `val` is a JSON object, C_ORM_ERROR_NOT_FOUND otherwise.
  */
-static int orm_gen_calc_json_obj(const JSON_Value *val, JSON_Object **out_obj) {
-  return cdd_json_value_get_object(val, out_obj) == CDD_C_SUCCESS;
+static c_orm_error_t orm_gen_json_obj(const JSON_Value *val,
+                                      JSON_Object **out_obj) {
+  cdd_c_error_t jrc = cdd_json_value_get_object(val, out_obj);
+  return (c_orm_error_t)((jrc != CDD_C_SUCCESS) * (int)C_ORM_ERROR_NOT_FOUND);
 }
 
 /**
@@ -34,11 +36,13 @@ static int orm_gen_calc_json_obj(const JSON_Value *val, JSON_Object **out_obj) {
  * @param obj Parent JSON object.
  * @param key Property name.
  * @param out_sub Output nested JSON object pointer.
- * @return 1 if found and is an object, 0 otherwise.
+ * @return C_ORM_OK if found and is an object, C_ORM_ERROR_NOT_FOUND otherwise.
  */
-static int orm_gen_calc_json_subobj(const JSON_Object *obj, const char *key,
-                                    JSON_Object **out_sub) {
-  return cdd_json_object_get_object(obj, key, out_sub) == CDD_C_SUCCESS;
+static c_orm_error_t orm_gen_json_subobj(const JSON_Object *obj,
+                                         const char *key,
+                                         JSON_Object **out_sub) {
+  cdd_c_error_t jrc = cdd_json_object_get_object(obj, key, out_sub);
+  return (c_orm_error_t)((jrc != CDD_C_SUCCESS) * (int)C_ORM_ERROR_NOT_FOUND);
 }
 
 /**
@@ -46,11 +50,12 @@ static int orm_gen_calc_json_subobj(const JSON_Object *obj, const char *key,
  * @param obj Parent JSON object.
  * @param key Property name.
  * @param out_bool Output boolean value (0 or 1).
- * @return 1 if present and boolean, 0 otherwise.
+ * @return C_ORM_OK if present and boolean, C_ORM_ERROR_NOT_FOUND otherwise.
  */
-static int orm_gen_calc_json_bool(const JSON_Object *obj, const char *key,
-                                  int *out_bool) {
-  return cdd_json_object_get_boolean(obj, key, out_bool) == CDD_C_SUCCESS;
+static c_orm_error_t orm_gen_json_bool(const JSON_Object *obj, const char *key,
+                                       int *out_bool) {
+  cdd_c_error_t jrc = cdd_json_object_get_boolean(obj, key, out_bool);
+  return (c_orm_error_t)((jrc != CDD_C_SUCCESS) * (int)C_ORM_ERROR_NOT_FOUND);
 }
 
 /**
@@ -58,11 +63,12 @@ static int orm_gen_calc_json_bool(const JSON_Object *obj, const char *key,
  * @param obj Parent JSON object.
  * @param key Property name.
  * @param out_str Output string pointer.
- * @return 1 if present and string, 0 otherwise.
+ * @return C_ORM_OK if present and string, C_ORM_ERROR_NOT_FOUND otherwise.
  */
-static int orm_gen_calc_json_str(const JSON_Object *obj, const char *key,
-                                 const char **out_str) {
-  return cdd_json_object_get_string(obj, key, out_str) == CDD_C_SUCCESS;
+static c_orm_error_t orm_gen_json_str(const JSON_Object *obj, const char *key,
+                                      const char **out_str) {
+  cdd_c_error_t jrc = cdd_json_object_get_string(obj, key, out_str);
+  return (c_orm_error_t)((jrc != CDD_C_SUCCESS) * (int)C_ORM_ERROR_NOT_FOUND);
 }
 
 /**
@@ -70,23 +76,25 @@ static int orm_gen_calc_json_str(const JSON_Object *obj, const char *key,
  * @param obj Parent JSON object.
  * @param key Property name.
  * @param out_num Output double value.
- * @return 1 if present and numeric, 0 otherwise.
+ * @return C_ORM_OK if present and numeric, C_ORM_ERROR_NOT_FOUND otherwise.
  */
-static int orm_gen_calc_json_num(const JSON_Object *obj, const char *key,
-                                 double *out_num) {
-  return cdd_json_object_get_number(obj, key, out_num) == CDD_C_SUCCESS;
+static c_orm_error_t orm_gen_json_num(const JSON_Object *obj, const char *key,
+                                      double *out_num) {
+  cdd_c_error_t jrc = cdd_json_object_get_number(obj, key, out_num);
+  return (c_orm_error_t)((jrc != CDD_C_SUCCESS) * (int)C_ORM_ERROR_NOT_FOUND);
 }
 
 /**
- * @brief Parses `schema_extra_json` into a `JSON_Value`, ignoring syntax
- * errors.
+ * @brief Parses `schema_extra_json` into a `JSON_Value`, returning
+ * `C_ORM_ERROR_PARSE` on syntax errors.
  * @param json_text Raw JSON string.
  * @param out_val Output parsed `JSON_Value` pointer on success.
- * @return 1 if parsed successfully, 0 otherwise.
+ * @return C_ORM_OK if parsed successfully, C_ORM_ERROR_PARSE otherwise.
  */
-static int orm_gen_calc_json_parse_opt(const char *json_text,
-                                       JSON_Value **out_val) {
-  return cdd_json_parse_string(json_text, out_val) == CDD_C_SUCCESS;
+static c_orm_error_t orm_gen_json_parse_opt(const char *json_text,
+                                            JSON_Value **out_val) {
+  cdd_c_error_t jrc = cdd_json_parse_string(json_text, out_val);
+  return (c_orm_error_t)((jrc != CDD_C_SUCCESS) * (int)C_ORM_ERROR_PARSE);
 }
 
 /**
@@ -114,8 +122,8 @@ static c_orm_error_t orm_gen_try_fopen_stub(FILE **fp_ptr, const char *path,
  * @return C_ORM_OK on completion.
  */
 static c_orm_error_t orm_gen_json_cleanup_free(JSON_Value *val) {
-  int jrc = cdd_json_value_free(val);
-  return (c_orm_error_t)((int)C_ORM_OK + (jrc * 0));
+  cdd_c_error_t jrc = cdd_json_value_free(val);
+  return (c_orm_error_t)((jrc != CDD_C_SUCCESS) * (int)C_ORM_ERROR_UNKNOWN);
 }
 
 /**
@@ -171,24 +179,25 @@ static c_orm_error_t check_db_schema(const struct StructField *field,
     JSON_Object *db = NULL;
     int bval = 0;
     const char *fk = NULL;
-    if (!orm_gen_calc_json_parse_opt(field->schema_extra_json, &extras)) {
+    if (orm_gen_json_parse_opt(field->schema_extra_json, &extras) != C_ORM_OK) {
       return C_ORM_OK;
     }
-    if (orm_gen_calc_json_obj(extras, &obj) &&
-        orm_gen_calc_json_subobj(obj, "x-db-schema", &db)) {
+    if (orm_gen_json_obj(extras, &obj) == C_ORM_OK &&
+        orm_gen_json_subobj(obj, "x-db-schema", &db) == C_ORM_OK) {
       bval = 0;
-      if (orm_gen_calc_json_bool(db, "primary_key", &bval) && bval == 1) {
+      if (orm_gen_json_bool(db, "primary_key", &bval) == C_ORM_OK &&
+          bval == 1) {
         *is_pk = 1;
       }
       bval = 0;
-      if (orm_gen_calc_json_bool(db, "unique", &bval) && bval == 1) {
+      if (orm_gen_json_bool(db, "unique", &bval) == C_ORM_OK && bval == 1) {
         *is_unique = 1;
       }
       bval = 0;
-      if (orm_gen_calc_json_bool(db, "index", &bval) && bval == 1) {
+      if (orm_gen_json_bool(db, "index", &bval) == C_ORM_OK && bval == 1) {
         *is_index = 1;
       }
-      if (fk_buf && orm_gen_calc_json_str(db, "fk", &fk)) {
+      if (fk_buf && orm_gen_json_str(db, "fk", &fk) == C_ORM_OK) {
         c_orm_error_t crc =
             C_ORM_STRNCPY(fk_buf, fk_buf_size, fk, fk_buf_size - 1);
         if (crc != C_ORM_OK) {
@@ -198,8 +207,7 @@ static c_orm_error_t check_db_schema(const struct StructField *field,
         fk_buf[fk_buf_size - 1] = '\0';
       }
     }
-    orm_gen_json_cleanup_free(extras);
-    return C_ORM_OK;
+    return orm_gen_json_cleanup_free(extras);
   }
   return C_ORM_OK;
 }
@@ -246,29 +254,30 @@ orm_gen_extract_cdd_annotations(const struct StructField *field,
     JSON_Object *obj = NULL;
     int bval = 0;
     double dval = 0.0;
-    if (!orm_gen_calc_json_parse_opt(field->schema_extra_json, &extras)) {
+    if (orm_gen_json_parse_opt(field->schema_extra_json, &extras) != C_ORM_OK) {
       return C_ORM_OK;
     }
-    if (orm_gen_calc_json_obj(extras, &obj)) {
+    if (orm_gen_json_obj(extras, &obj) == C_ORM_OK) {
       bval = 0;
-      if (orm_gen_calc_json_bool(obj, "x-cdd-shard-key", &bval) && bval == 1) {
+      if (orm_gen_json_bool(obj, "x-cdd-shard-key", &bval) == C_ORM_OK &&
+          bval == 1) {
         *is_shard_key = 1;
       }
       bval = 0;
-      if (orm_gen_calc_json_bool(obj, "x-cdd-shard-hash", &bval) && bval == 1) {
+      if (orm_gen_json_bool(obj, "x-cdd-shard-hash", &bval) == C_ORM_OK &&
+          bval == 1) {
         *is_shard_hash = 1;
       }
       bval = 0;
-      if (orm_gen_calc_json_bool(obj, "x-cdd-track-telemetry", &bval) &&
+      if (orm_gen_json_bool(obj, "x-cdd-track-telemetry", &bval) == C_ORM_OK &&
           bval == 1) {
         *is_track_telemetry = 1;
       }
-      if (orm_gen_calc_json_num(obj, "x-cdd-slow-query", &dval)) {
+      if (orm_gen_json_num(obj, "x-cdd-slow-query", &dval) == C_ORM_OK) {
         *slow_query_ms = (int)dval;
       }
     }
-    orm_gen_json_cleanup_free(extras);
-    return C_ORM_OK;
+    return orm_gen_json_cleanup_free(extras);
   }
   return C_ORM_OK;
 }

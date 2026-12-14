@@ -1093,25 +1093,6 @@ static int mem_calc_eval_where_row(const c_orm_memory_query_t *q,
 }
 
 /**
- * @brief Looks up a cell in the current row of `query` at `index`.
- * @param query Query handle.
- * @param index 0-based column index.
- * @param out_cell Output pointer receiving the cell.
- * @return 1 if found, or 0 otherwise.
- */
-static int mem_calc_get_row_cell(c_orm_query_t *query, int index,
-                                 mem_cell_t **out_cell) {
-  c_orm_memory_query_t *q = (c_orm_memory_query_t *)query;
-  if (!q || !q->current_row || index < 0 ||
-      (size_t)index >= q->current_row->num_cols ||
-      !q->current_row->columns[index]) {
-    return 0;
-  }
-  *out_cell = (mem_cell_t *)q->current_row->columns[index];
-  return 1;
-}
-
-/**
  * @brief Helper to retrieve a cell from the current row.
  * @param query Query handle.
  * @param index 0-based column index.
@@ -1120,8 +1101,14 @@ static int mem_calc_get_row_cell(c_orm_query_t *query, int index,
  */
 static c_orm_error_t mem_get_row_cell(c_orm_query_t *query, int index,
                                       mem_cell_t **out_cell) {
-  return mem_calc_get_row_cell(query, index, out_cell) ? C_ORM_OK
-                                                       : C_ORM_ERROR_NOT_FOUND;
+  c_orm_memory_query_t *q = (c_orm_memory_query_t *)query;
+  if (!q || !q->current_row || index < 0 ||
+      (size_t)index >= q->current_row->num_cols ||
+      !q->current_row->columns[index]) {
+    return C_ORM_ERROR_NOT_FOUND;
+  }
+  *out_cell = (mem_cell_t *)q->current_row->columns[index];
+  return C_ORM_OK;
 }
 
 /**
@@ -2232,8 +2219,10 @@ static c_orm_error_t mem_get_blob(c_orm_query_t *query, int index,
 static c_orm_error_t mem_is_null(c_orm_query_t *query, int index,
                                  int *out_is_null) {
   mem_cell_t *cell = NULL;
+  c_orm_error_t rc;
   if (out_is_null) {
-    if (mem_calc_get_row_cell(query, index, &cell)) {
+    rc = mem_get_row_cell(query, index, &cell);
+    if (rc == C_ORM_OK) {
       *out_is_null = (cell->type == MEM_VAL_NULL) ? 1 : 0;
     } else {
       *out_is_null = 1;

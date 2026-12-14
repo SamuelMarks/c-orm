@@ -106,10 +106,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_init_table(c_orm_db_t *db) {
  * 17+-byte buffer.
  * @param sql Null-terminated SQL text (or NULL).
  * @param out_hex Output buffer of at least 17 bytes.
- * @return Low 32-bit FNV-1a accumulator word.
+ * @return C_ORM_OK on success.
  */
-static unsigned long mig_compute_hash_sql_fnv1a_hex(const char *sql,
-                                                    char *out_hex) {
+static c_orm_error_t mig_hash_sql_fnv1a_hex(const char *sql, char *out_hex) {
   static const char hex_digits[] = "0123456789abcdef";
   unsigned long hi = 0xCBF29CE4UL;
   unsigned long lo = 0x84222325UL;
@@ -131,7 +130,7 @@ static unsigned long mig_compute_hash_sql_fnv1a_hex(const char *sql,
     out_hex[8U + k] = hex_digits[(lo >> ((7U - k) * 4U)) & 0x0FUL];
   }
   out_hex[16] = '\0';
-  return lo;
+  return C_ORM_OK;
 }
 
 /**
@@ -381,10 +380,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
   mig_names_cleanup_free(names, names_count);
   names = NULL;
 
+  rc = C_ORM_OK;
   for (i = 0; i < count; i++) {
-    unsigned long hlo =
-        mig_compute_hash_sql_fnv1a_hex(migs[i].up_sql, migs[i].hash);
-    migs[i].hash[16] = (char)(hlo * 0UL);
+    c_orm_error_t h_rc = mig_hash_sql_fnv1a_hex(migs[i].up_sql, migs[i].hash);
+    rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)h_rc);
   }
 
   if (count > 1) {
@@ -395,7 +395,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
   *out_migrations = migs;
   *out_count = count;
   LOG_DEBUG("c_orm_migration_load_dir: exiting");
-  return C_ORM_OK;
+  return rc;
 
 load_err:
   mig_names_cleanup_free(names, names_count);
