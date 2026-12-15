@@ -210,7 +210,7 @@ static c_orm_error_t sb_finish_into(c_orm_string_builder_t *sb,
 
 cleanup:
   frc = c_orm_string_builder_free(sb);
-  if ((frc != C_ORM_OK) * (rc == C_ORM_OK)) {
+  if (((frc != C_ORM_OK) * (rc == C_ORM_OK)) != 0) {
     c_orm_system_free(*out_str);
     *out_str = NULL;
     rc = frc;

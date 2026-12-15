@@ -1070,6 +1070,13 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
     char test_path[1024];
     FILE *fp_test = NULL;
     int stub_opened = 0;
+    int t_ferr = 0;
+    c_orm_error_t t_crc = C_ORM_OK;
+    int h_ferr;
+    c_orm_error_t h_crc;
+    int c_ferr;
+    c_orm_error_t c_crc;
+    int io_err;
     rc = C_ORM_SPRINTF(test_path, sizeof(test_path), "test_%s_models.c",
                        config->filename_base);
     if (rc != C_ORM_OK) {
@@ -1104,17 +1111,16 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
                 spec->defined_schema_names[i]);
       }
       fprintf(fp_test, "}\n");
-      c_orm_fclose(fp_test);
+      t_ferr = ferror(fp_test);
+      t_crc = c_orm_fclose(fp_test);
     }
-  }
 
-  {
-    int h_ferr = ferror(fp_h);
-    c_orm_error_t h_crc = c_orm_fclose(fp_h);
-    int c_ferr = ferror(fp_c);
-    c_orm_error_t c_crc = c_orm_fclose(fp_c);
-    int io_err = (h_ferr != 0) + (h_crc != C_ORM_OK) + (c_ferr != 0) +
-                 (c_crc != C_ORM_OK);
+    h_ferr = ferror(fp_h);
+    h_crc = c_orm_fclose(fp_h);
+    c_ferr = ferror(fp_c);
+    c_crc = c_orm_fclose(fp_c);
+    io_err = (t_ferr != 0) + (t_crc != C_ORM_OK) + (h_ferr != 0) +
+             (h_crc != C_ORM_OK) + (c_ferr != 0) + (c_crc != C_ORM_OK);
     fp_h = NULL;
     fp_c = NULL;
     if (io_err != 0) {
@@ -1124,9 +1130,14 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
   }
   rc = C_ORM_OK;
 
-gen_err:
-  c_orm_fclose(fp_h);
-  c_orm_fclose(fp_c);
+gen_err: {
+  c_orm_error_t c1 = c_orm_fclose(fp_h);
+  c_orm_error_t c2 = c_orm_fclose(fp_c);
+  c_orm_error_t c_rc =
+      (c_orm_error_t)((c1 != C_ORM_OK) * (int)c1 + (c1 == C_ORM_OK) * (int)c2);
+  rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                       (rc == C_ORM_OK) * (int)c_rc);
+}
   if (rc != C_ORM_OK) {
     if (c_created) {
       orm_gen_rm_cleanup_free(model_c);

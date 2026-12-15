@@ -1083,7 +1083,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_store_token_secure_at(
   rc = c_orm_fs_set_owner_only_permissions(file_path);
 
 cleanup:
-  if ((rc != C_ORM_OK) * file_created) {
+  if (((rc != C_ORM_OK) * file_created) != 0) {
     oauth2_file_rm_cleanup_free(file_path);
   }
   c_orm_system_free(encrypted_access);

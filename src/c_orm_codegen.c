@@ -312,8 +312,11 @@ c_orm_error_t c_orm_codegen_generate(const char *schema_file,
 
   rc = C_ORM_OK;
 
-cleanup:
-  c_orm_fclose(fp);
+cleanup: {
+  c_orm_error_t c_rc = c_orm_fclose(fp);
+  rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                       (rc == C_ORM_OK) * (int)c_rc);
+}
   if (rc != C_ORM_OK) {
     if (c_created) {
       codegen_rm_cleanup_free(c_path);

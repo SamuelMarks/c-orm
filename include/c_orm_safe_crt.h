@@ -204,9 +204,21 @@ C_ORM_EXPORT extern int c_orm_mock_fclose_fail;
        ? C_ORM_OK                                                              \
        : ((fp_ptr) ? (*(fp_ptr) = NULL, C_ORM_ERROR_UNKNOWN)                   \
                    : C_ORM_ERROR_UNKNOWN))
+#ifdef C_ORM_TEST_ALLOCATOR
+#define C_ORM_FCLOSE(fp)                                                       \
+  (((fp) != NULL) ? (((fclose((fp)) != 0) || (c_orm_mock_fclose_fail != 0))    \
+                         ? C_ORM_ERROR_UNKNOWN                                 \
+                         : C_ORM_OK)                                           \
+                  : C_ORM_OK)
+#else
+#define C_ORM_FCLOSE(fp)                                                       \
+  (((fp) != NULL) ? ((fclose((fp)) != 0) ? C_ORM_ERROR_UNKNOWN : C_ORM_OK)     \
+                  : C_ORM_OK)
+#endif
 #else
 #define C_ORM_FOPEN(fp_ptr, filename, mode)                                    \
   c_orm_fopen((fp_ptr), (filename), (mode))
+#define C_ORM_FCLOSE(fp) c_orm_fclose((fp))
 #endif
 #define C_ORM_TMPFILE(fp_ptr) c_orm_tmpfile((fp_ptr))
 #define C_ORM_GETENV(dest, size, var_name)                                     \

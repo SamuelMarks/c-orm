@@ -400,7 +400,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
 load_err:
   c_orm_system_free(full_path);
   mig_names_cleanup_free(names, names_count);
-  c_orm_migration_free_array(migs, count);
+  {
+    c_orm_error_t f_rc = c_orm_migration_free_array(migs, count);
+    rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)f_rc);
+  }
   return rc;
 }
 
@@ -869,7 +873,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_migrate_rollback(
 
 rollback_done:
   if (applied) {
-    c_orm_migration_free_array(applied, applied_count);
+    c_orm_error_t f_rc = c_orm_migration_free_array(applied, applied_count);
+    rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)f_rc);
   }
 
   unlock_rc = c_orm_migration_unlock(db);
@@ -1141,8 +1147,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_fetch_table_schema(
     cap = odbc_count > 0 ? odbc_count : 4;
     rc = alloc_schema_meta(table_name, cap, &meta);
     if (rc != C_ORM_OK) {
-      c_orm_odbc_free_column_list(odbc_cols, odbc_count);
-      return rc;
+      c_orm_error_t f_rc = c_orm_odbc_free_column_list(odbc_cols, odbc_count);
+      return (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                             (rc == C_ORM_OK) * (int)f_rc);
     }
 
     for (idx = 0; idx < odbc_count; ++idx) {
@@ -1150,15 +1157,17 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_fetch_table_schema(
           (cdd_c_prop_meta_t *)(size_t)&meta->props[meta->num_props],
           odbc_cols[idx].name, odbc_cols[idx].type_name);
       if (rc != C_ORM_OK) {
-        c_orm_migration_free_table_schema(meta);
-        c_orm_odbc_free_column_list(odbc_cols, odbc_count);
-        return rc;
+        c_orm_error_t f1 = c_orm_migration_free_table_schema(meta);
+        c_orm_error_t f2 = c_orm_odbc_free_column_list(odbc_cols, odbc_count);
+        c_orm_error_t f_rc = (c_orm_error_t)((f1 != C_ORM_OK) * (int)f1 +
+                                             (f1 == C_ORM_OK) * (int)f2);
+        return (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                               (rc == C_ORM_OK) * (int)f_rc);
       }
       meta->num_props++;
     }
-    c_orm_odbc_free_column_list(odbc_cols, odbc_count);
     *out_schema = meta;
-    return C_ORM_OK;
+    return c_orm_odbc_free_column_list(odbc_cols, odbc_count);
   }
 
   {
@@ -1472,8 +1481,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_get_applied(
 
   fin_rc = c_orm_finalize_cached(db, q);
   if (fin_rc != C_ORM_OK) {
-    c_orm_migration_free_array(migs, count);
-    return fin_rc;
+    c_orm_error_t f_rc = c_orm_migration_free_array(migs, count);
+    return (c_orm_error_t)((fin_rc != C_ORM_OK) * (int)fin_rc +
+                           (fin_rc == C_ORM_OK) * (int)f_rc);
   }
 
   if (count == 0) {
@@ -1488,7 +1498,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_get_applied(
   return C_ORM_OK;
 
 applied_err:;
-  c_orm_migration_free_array(migs, count);
+  {
+    c_orm_error_t f_rc = c_orm_migration_free_array(migs, count);
+    rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)f_rc);
+  }
   fin_rc = c_orm_finalize_cached(db, q);
   if (fin_rc != C_ORM_OK) {
     return fin_rc;
@@ -1525,8 +1539,9 @@ c_orm_migrate_up(c_orm_db_t *db, const char *dir_path,
 
   rc = c_orm_migrate_all(db, migs, count, options);
   if (rc != C_ORM_OK) {
-    c_orm_migration_free_array(migs, count);
-    return rc;
+    c_orm_error_t f_rc = c_orm_migration_free_array(migs, count);
+    return (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                           (rc == C_ORM_OK) * (int)f_rc);
   }
 
   LOG_DEBUG("c_orm_migrate_up: exiting");
@@ -1563,8 +1578,9 @@ c_orm_migrate_down(c_orm_db_t *db, const char *dir_path, size_t steps,
 
   rc = c_orm_migrate_rollback(db, migs, count, steps, options);
   if (rc != C_ORM_OK) {
-    c_orm_migration_free_array(migs, count);
-    return rc;
+    c_orm_error_t f_rc = c_orm_migration_free_array(migs, count);
+    return (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                           (rc == C_ORM_OK) * (int)f_rc);
   }
 
   LOG_DEBUG("c_orm_migrate_down: exiting");

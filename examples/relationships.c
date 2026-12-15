@@ -216,9 +216,14 @@ c_orm_error_t run_relationships_ops(c_orm_db_t *db, const char *rel_name,
     printf("Alice Deleted Safely.\n");
   }
 
-cleanup_fetched:
-  c_orm_system_free(fetched.username);
-  rel_relations_cleanup_free(&user_m, &fetched);
+cleanup_fetched: {
+  c_orm_error_t f1 = c_orm_system_free(fetched.username);
+  c_orm_error_t f2 = rel_relations_cleanup_free(&user_m, &fetched);
+  c_orm_error_t f_rc =
+      (c_orm_error_t)((f1 != C_ORM_OK) * (int)f1 + (f1 == C_ORM_OK) * (int)f2);
+  rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                       (rc == C_ORM_OK) * (int)f_rc);
+}
   return rc;
 }
 

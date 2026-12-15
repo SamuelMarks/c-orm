@@ -1876,6 +1876,10 @@ NO_DISCARD C_ORM_EXPORT c_orm_error_t c_orm_fs_list_dir_filenames(
 
 fail:
   cfs_dir_itr_close(it);
-  c_orm_fs_free_string_array(names, count);
+  {
+    c_orm_error_t f_rc = c_orm_fs_free_string_array(names, count);
+    rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)f_rc);
+  }
   return rc;
 }

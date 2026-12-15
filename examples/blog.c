@@ -112,8 +112,10 @@ c_orm_error_t run_blog_ops(c_orm_db_t *db, int32_t find_id, int skip_create) {
     return rc;
   }
   printf("Fetched Post: %s -> %s\n", fetched.title, fetched.content);
-  c_orm_system_free(fetched.title);
-  return c_orm_system_free(fetched.content);
+  rc = c_orm_system_free(fetched.title);
+  return (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) *
+                             (int)c_orm_system_free(fetched.content));
 }
 
 /**

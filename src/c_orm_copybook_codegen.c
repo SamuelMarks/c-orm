@@ -1448,8 +1448,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_generate_c_files(
     rc = (c_orm_error_t)((!set_io) * (int)rc + set_io * (int)C_ORM_ERROR_IO);
   }
 
-cleanup:
-  c_orm_fclose(fp);
+cleanup: {
+  c_orm_error_t c_rc = c_orm_fclose(fp);
+  rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                       (rc == C_ORM_OK) * (int)c_rc);
+}
   if (rc != C_ORM_OK) {
     if (c_created) {
       cpy_codegen_rm_cleanup_free(c_path);

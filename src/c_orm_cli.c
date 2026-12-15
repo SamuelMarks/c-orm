@@ -459,9 +459,9 @@ static c_orm_error_t cli_generate_migration(const char *db_str,
 
   {
     int up_ferr = ferror(fp_up);
-    c_orm_error_t up_crc = c_orm_fclose(fp_up);
+    c_orm_error_t up_crc = C_ORM_FCLOSE(fp_up);
     int dn_ferr = ferror(fp_down);
-    c_orm_error_t dn_crc = c_orm_fclose(fp_down);
+    c_orm_error_t dn_crc = C_ORM_FCLOSE(fp_down);
     int io_err = (up_ferr != 0) + (up_crc != C_ORM_OK) + (dn_ferr != 0) +
                  (dn_crc != C_ORM_OK);
     fp_up = NULL;
@@ -474,9 +474,14 @@ static c_orm_error_t cli_generate_migration(const char *db_str,
   printf("Generated %s and %s\n", up_file, down_file);
   rc = C_ORM_OK;
 
-gen_cleanup:
-  c_orm_fclose(fp_down);
-  c_orm_fclose(fp_up);
+gen_cleanup: {
+  c_orm_error_t c1 = C_ORM_FCLOSE(fp_down);
+  c_orm_error_t c2 = C_ORM_FCLOSE(fp_up);
+  c_orm_error_t c_rc =
+      (c_orm_error_t)((c1 != C_ORM_OK) * (int)c1 + (c1 == C_ORM_OK) * (int)c2);
+  rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                       (rc == C_ORM_OK) * (int)c_rc);
+}
   if (rc != C_ORM_OK) {
     if (down_created) {
       cli_file_rm_cleanup_free(down_file);
@@ -576,8 +581,10 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
     char down_leaf[256];
     char *up_file = NULL;
     char *down_file = NULL;
-    FILE *fp = NULL;
+    FILE *fp_up = NULL;
+    FILE *fp_down = NULL;
     int up_created = 0;
+    int down_created = 0;
 
     if (!arg_name) {
       printf("Error: 'create' requires a migration name.\n");
@@ -602,31 +609,51 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
       goto create_cleanup;
     }
 
-    rc = C_ORM_FOPEN(&fp, up_file, "w");
+    rc = C_ORM_FOPEN(&fp_up, up_file, "w");
     if (rc != C_ORM_OK) {
       LOG_DEBUG("c_orm_cli_run: IO error opening up_file");
       rc = C_ORM_ERROR_IO;
       goto create_cleanup;
     }
     up_created = 1;
-    c_orm_fclose(fp);
-    fp = NULL;
-    printf("Created %s\n", up_file);
 
-    rc = C_ORM_FOPEN(&fp, down_file, "w");
+    rc = C_ORM_FOPEN(&fp_down, down_file, "w");
     if (rc != C_ORM_OK) {
       LOG_DEBUG("c_orm_cli_run: IO error opening down_file");
       rc = C_ORM_ERROR_IO;
       goto create_cleanup;
     }
-    c_orm_fclose(fp);
-    fp = NULL;
+    down_created = 1;
+
+    {
+      c_orm_error_t up_crc = C_ORM_FCLOSE(fp_up);
+      c_orm_error_t dn_crc = C_ORM_FCLOSE(fp_down);
+      int io_err = (up_crc != C_ORM_OK) + (dn_crc != C_ORM_OK);
+      fp_up = NULL;
+      fp_down = NULL;
+      if (io_err != 0) {
+        rc = C_ORM_ERROR_IO;
+        goto create_cleanup;
+      }
+    }
+    printf("Created %s\n", up_file);
     printf("Created %s\n", down_file);
 
-  create_cleanup:
-    c_orm_fclose(fp);
-    if (rc != C_ORM_OK && up_created) {
-      cli_file_rm_cleanup_free(up_file);
+  create_cleanup: {
+    c_orm_error_t c1 = C_ORM_FCLOSE(fp_down);
+    c_orm_error_t c2 = C_ORM_FCLOSE(fp_up);
+    c_orm_error_t c_rc = (c_orm_error_t)((c1 != C_ORM_OK) * (int)c1 +
+                                         (c1 == C_ORM_OK) * (int)c2);
+    rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)c_rc);
+  }
+    if (rc != C_ORM_OK) {
+      if (down_created) {
+        cli_file_rm_cleanup_free(down_file);
+      }
+      if (up_created) {
+        cli_file_rm_cleanup_free(up_file);
+      }
     }
     c_orm_system_free(down_file);
     c_orm_system_free(up_file);
@@ -820,7 +847,7 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
       }
       {
         int f_err = ferror(fp);
-        c_orm_error_t c_rc = c_orm_fclose(fp);
+        c_orm_error_t c_rc = C_ORM_FCLOSE(fp);
         int r_err = (f_err != 0) + (c_rc != C_ORM_OK);
         fp = NULL;
         if (r_err != 0) {
@@ -845,8 +872,11 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
     }
     printf("SQL to COBOL Copybook generation successful.\n");
 
-  sql2cpy_cleanup:
-    c_orm_fclose(fp);
+  sql2cpy_cleanup: {
+    c_orm_error_t c_rc = C_ORM_FCLOSE(fp);
+    rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)c_rc);
+  }
     c_orm_string_builder_free(sb);
     c_orm_system_free(cpy_out);
     if (rc != C_ORM_OK) {

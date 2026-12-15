@@ -2816,7 +2816,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_all_with_relations(
     size_t r;
     char cur_first_rel[64];
 
-    if (had_caller_buf * (arr->length > 0)) {
+    if ((had_caller_buf * (arr->length > 0)) != 0) {
       for (r = 0; r < meta->num_relations; ++r) {
         if (api_calc_rel_is_loaded(arr->data, &meta->relations[r])) {
           unsigned long rbit = (unsigned long)(r < sizeof(unsigned long) * 8U) *
@@ -3227,7 +3227,7 @@ static c_orm_error_t bind_single_col(c_orm_db_t *db, c_orm_query_t *query,
     } else {
       rc = db->vtable->bind_string(query, (*bind_idx)++, str_val);
     }
-    if ((rc != C_ORM_OK) * (new_uuid != NULL)) {
+    if (((rc != C_ORM_OK) * (new_uuid != NULL)) != 0) {
       c_orm_system_free(new_uuid);
       *(const char **)(size_t)field_ptr = orig_str_val;
     }
@@ -9700,7 +9700,7 @@ static c_orm_error_t c_orm_apply_timestamp_cols(const c_orm_table_meta_t *meta,
       if (rc != C_ORM_OK) {
         goto cleanup;
       }
-      if (was_null * (first_slot == NULL)) {
+      if ((was_null * (first_slot == NULL)) != 0) {
         first_slot = sptr;
       }
     }
@@ -10356,7 +10356,7 @@ static c_orm_error_t api_nullable_null_int_slot(const c_orm_table_meta_t *meta,
     if (strcmp(meta->columns[i].name, field_name) == 0) {
       int is_int = (meta->columns[i].type == C_ORM_TYPE_INT32) +
                    (meta->columns[i].type == C_ORM_TYPE_INT64);
-      if ((meta->columns[i].is_nullable != 0) * (is_int != 0)) {
+      if (((meta->columns[i].is_nullable != 0) * (is_int != 0)) != 0) {
         void **slot = (void **)(void *)((char *)obj + meta->columns[i].offset);
         if (*slot == NULL) {
           *out_slot = slot;
@@ -10438,7 +10438,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_attach(c_orm_db_t *db,
     }
 
     rc = c_orm_save(db, rel->target_meta, child_obj);
-    if ((rc != C_ORM_OK) * (fk_alloc_slot != NULL)) {
+    if (((rc != C_ORM_OK) * (fk_alloc_slot != NULL)) != 0) {
       c_orm_system_free(*fk_alloc_slot);
       *fk_alloc_slot = NULL;
     }

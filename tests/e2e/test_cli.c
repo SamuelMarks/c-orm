@@ -1458,6 +1458,8 @@ TEST test_cli_copybook_and_db2_odbc_branches(void) {
       const char *g_args[] = {
           "c-orm-cli",           "generate", "gen_users",        "--db",
           "test_cli_gen_oom.db", "--dir",    "test_cli_gen_migs"};
+      cli_rm("test_cli_gen_oom.db");
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_cli_gen_migs", NULL));
       ASSERT_EQ(C_ORM_OK, c_orm_sqlite_connect("test_cli_gen_oom.db", &ogdb));
       ASSERT_EQ(C_ORM_OK,
                 c_orm_execute_raw(ogdb,
@@ -1509,6 +1511,7 @@ TEST test_cli_copybook_and_db2_odbc_branches(void) {
 #ifdef C_ORM_TEST_ALLOCATOR
     {
       c_orm_db_t *fc_db = NULL;
+      cli_rm("test_cli_gen_fc.db");
       ASSERT_EQ(C_ORM_OK, c_orm_sqlite_connect("test_cli_gen_fc.db", &fc_db));
       ASSERT_EQ(C_ORM_OK,
                 c_orm_execute_raw(fc_db, "CREATE TABLE fc_t (id INT);"));
@@ -1537,6 +1540,24 @@ TEST test_cli_copybook_and_db2_odbc_branches(void) {
       }
       cli_rm("test_cli_fc.sql");
       cli_rm("test_cli_fc.cpy");
+
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_create_directories("test_cli_cr_fc"));
+      {
+        int ex_up = 1;
+        int ex_dn = 1;
+        const char *c_fc[] = {"c-orm-cli", "create", "001_fc", "--dir",
+                              "test_cli_cr_fc"};
+        c_orm_mock_fclose_fail = 1;
+        ASSERT_EQ(C_ORM_ERROR_IO, c_orm_cli_run(5, (char **)(size_t)c_fc));
+        c_orm_mock_fclose_fail = 0;
+        ASSERT_EQ(C_ORM_OK,
+                  c_orm_fs_exists("test_cli_cr_fc/001_fc.up.sql", &ex_up));
+        ASSERT_EQ(0, ex_up);
+        ASSERT_EQ(C_ORM_OK,
+                  c_orm_fs_exists("test_cli_cr_fc/001_fc.down.sql", &ex_dn));
+        ASSERT_EQ(0, ex_dn);
+      }
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_cli_cr_fc", NULL));
     }
 #endif
   }

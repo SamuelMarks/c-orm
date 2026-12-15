@@ -1267,17 +1267,24 @@ struct qsql_generic_array {
 static c_orm_error_t qsql_array_cleanup_free(const c_orm_table_meta_t *meta,
                                              void *out_array) {
   struct qsql_generic_array *arr = (struct qsql_generic_array *)out_array;
+  c_orm_error_t rc = C_ORM_OK;
+  c_orm_error_t f_rc;
   size_t j;
   for (j = 0; j < arr->length; ++j) {
     void *elem = (char *)arr->data + (j * meta->struct_size);
-    c_orm_free_relations(meta, elem);
-    c_orm_free_columns(meta, elem);
+    c_orm_error_t r1 = c_orm_free_relations(meta, elem);
+    c_orm_error_t r2 = c_orm_free_columns(meta, elem);
+    rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)r1);
+    rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)r2);
   }
-  c_orm_system_free(arr->data);
+  f_rc = c_orm_system_free(arr->data);
   arr->data = NULL;
   arr->length = 0;
   arr->capacity = 0;
-  return C_ORM_OK;
+  return (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)f_rc);
 }
 
 /**
@@ -1364,8 +1371,12 @@ cleanup_one:
     err = (err != C_ORM_OK) ? err : fin_rc;
   }
   if (err != C_ORM_OK && hydrated) {
-    c_orm_free_relations(meta, out_struct);
-    c_orm_free_columns(meta, out_struct);
+    c_orm_error_t r1 = c_orm_free_relations(meta, out_struct);
+    c_orm_error_t r2 = c_orm_free_columns(meta, out_struct);
+    c_orm_error_t f_rc = (c_orm_error_t)((r1 != C_ORM_OK) * (int)r1 +
+                                         (r1 == C_ORM_OK) * (int)r2);
+    err = (c_orm_error_t)((err != C_ORM_OK) * (int)err +
+                          (err == C_ORM_OK) * (int)f_rc);
   }
   return err;
 }

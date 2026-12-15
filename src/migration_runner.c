@@ -436,8 +436,11 @@ C_ORM_EXPORT c_orm_error_t dump_schema(const char *out_filepath) {
   }
   return db->vtable->disconnect(db);
 
-dump_err:
-  c_orm_fclose(fp);
+dump_err: {
+  c_orm_error_t c_rc = c_orm_fclose(fp);
+  rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                       (rc == C_ORM_OK) * (int)c_rc);
+}
   mig_runner_rm_cleanup_free(out_filepath);
   if (q) {
     mig_runner_stmt_cleanup_free(db, q);

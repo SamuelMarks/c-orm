@@ -274,9 +274,14 @@ run_cobol_ledger_on_db(c_orm_db_t *db, const char *db_url, const char *cpy_src,
          (int)persisted.acct_id, persisted.acct_holder, out_bal_str,
          persisted.acct_ref_code, C_ORM_CAST_SIZE_T(outbound_len));
 
-cleanup_rec:
-  c_orm_system_free(ddl_sql);
-  c_orm_copybook_record_free(rec);
+cleanup_rec: {
+  c_orm_error_t f1 = c_orm_system_free(ddl_sql);
+  c_orm_error_t f2 = c_orm_copybook_record_free(rec);
+  c_orm_error_t f_rc =
+      (c_orm_error_t)((f1 != C_ORM_OK) * (int)f1 + (f1 == C_ORM_OK) * (int)f2);
+  rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                       (rc == C_ORM_OK) * (int)f_rc);
+}
   return rc;
 }
 
