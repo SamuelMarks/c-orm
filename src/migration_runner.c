@@ -126,8 +126,7 @@ C_ORM_EXPORT c_orm_error_t apply_migration(const char *filepath) {
 
   rc = mig_runner_connect_env(&db);
   if (rc != C_ORM_OK) {
-    migration_statements_free(&stmts);
-    return rc;
+    goto cleanup;
   }
 
   trimmed = stmts.up_statement;
@@ -139,14 +138,19 @@ C_ORM_EXPORT c_orm_error_t apply_migration(const char *filepath) {
   if (trimmed && *trimmed != '\0') {
     rc = c_orm_execute_raw(db, trimmed);
     if (rc != C_ORM_OK) {
-      migration_statements_free(&stmts);
-      mig_runner_conn_cleanup_free(db);
-      return rc;
+      goto cleanup;
     }
   }
 
   migration_statements_free(&stmts);
   return db->vtable->disconnect(db);
+
+cleanup:
+  migration_statements_free(&stmts);
+  if (db) {
+    mig_runner_conn_cleanup_free(db);
+  }
+  return rc;
 }
 
 /**
@@ -172,8 +176,7 @@ C_ORM_EXPORT c_orm_error_t rollback_migration(const char *filepath) {
 
   rc = mig_runner_connect_env(&db);
   if (rc != C_ORM_OK) {
-    migration_statements_free(&stmts);
-    return rc;
+    goto cleanup;
   }
 
   trimmed = stmts.down_statement;
@@ -185,14 +188,19 @@ C_ORM_EXPORT c_orm_error_t rollback_migration(const char *filepath) {
   if (trimmed && *trimmed != '\0') {
     rc = c_orm_execute_raw(db, trimmed);
     if (rc != C_ORM_OK) {
-      migration_statements_free(&stmts);
-      mig_runner_conn_cleanup_free(db);
-      return rc;
+      goto cleanup;
     }
   }
 
   migration_statements_free(&stmts);
   return db->vtable->disconnect(db);
+
+cleanup:
+  migration_statements_free(&stmts);
+  if (db) {
+    mig_runner_conn_cleanup_free(db);
+  }
+  return rc;
 }
 
 /**
@@ -295,13 +303,15 @@ C_ORM_EXPORT c_orm_error_t create_migration_file(const char *migrations_dir,
   memcpy(leaf_name + tlen + 1U + nlen, ".sql", 5U);
 
   rc = c_orm_fs_join_path(migrations_dir, leaf_name, &out_path);
-  c_orm_system_free(leaf_name);
   if (rc != C_ORM_OK) {
-    return rc;
+    goto cleanup;
   }
 
-  rc = c_orm_fs_write_file_text(out_path, "-- UP\n\n-- DOWN\n", 0, 0);
+  rc = c_orm_fs_write_file_text(out_path, "-- UP\n\n-- DOWN\n", 0, 1);
+
+cleanup:
   c_orm_system_free(out_path);
+  c_orm_system_free(leaf_name);
   return rc;
 }
 
@@ -385,10 +395,7 @@ C_ORM_EXPORT c_orm_error_t dump_schema(const char *out_filepath) {
         "'sqlite_%' ORDER BY name ASC",
         &q);
     if (rc != C_ORM_OK) {
-      fclose(fp);
-      mig_runner_rm_cleanup_free(out_filepath);
-      mig_runner_conn_cleanup_free(db);
-      return rc;
+      goto dump_err;
     }
     for (;;) {
       const char *ddl = NULL;
@@ -410,21 +417,31 @@ C_ORM_EXPORT c_orm_error_t dump_schema(const char *out_filepath) {
       }
     }
     fin_rc = db->vtable->finalize(q);
+    q = NULL;
     if (fin_rc != C_ORM_OK) {
-      fclose(fp);
-      mig_runner_rm_cleanup_free(out_filepath);
-      mig_runner_conn_cleanup_free(db);
-      return fin_rc;
+      rc = fin_rc;
+      goto dump_err;
     }
   }
 
-  fclose(fp);
+  {
+    int f_err = ferror(fp);
+    c_orm_error_t c_rc = c_orm_fclose(fp);
+    int io_err = (f_err != 0) + (c_rc != C_ORM_OK);
+    fp = NULL;
+    if (io_err != 0) {
+      rc = C_ORM_ERROR_IO;
+      goto dump_err;
+    }
+  }
   return db->vtable->disconnect(db);
 
-dump_err:;
-  fclose(fp);
+dump_err:
+  c_orm_fclose(fp);
   mig_runner_rm_cleanup_free(out_filepath);
-  mig_runner_stmt_cleanup_free(db, q);
+  if (q) {
+    mig_runner_stmt_cleanup_free(db, q);
+  }
   mig_runner_conn_cleanup_free(db);
   return rc;
 }
@@ -482,8 +499,7 @@ C_ORM_EXPORT c_orm_error_t seed_database(const char *seed_filepath) {
 
   rc = mig_runner_connect_env(&db);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(sql);
-    return rc;
+    goto cleanup;
   }
 
   trimmed = sql;
@@ -494,12 +510,17 @@ C_ORM_EXPORT c_orm_error_t seed_database(const char *seed_filepath) {
   if (*trimmed != '\0') {
     rc = c_orm_execute_raw(db, trimmed);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(sql);
-      mig_runner_conn_cleanup_free(db);
-      return rc;
+      goto cleanup;
     }
   }
 
   c_orm_system_free(sql);
   return db->vtable->disconnect(db);
+
+cleanup:
+  c_orm_system_free(sql);
+  if (db) {
+    mig_runner_conn_cleanup_free(db);
+  }
+  return rc;
 }

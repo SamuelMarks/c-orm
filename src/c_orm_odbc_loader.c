@@ -902,8 +902,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_reset_loader(void) {
 
 C_ORM_EXPORT c_orm_error_t
 c_orm_odbc_load_driver_manager(const c_orm_odbc_api_t **out_api) {
+  c_orm_error_t rc = C_ORM_OK;
 #if !defined(C_ORM_LINK_ODBC)
-  c_orm_error_t rc;
   char env_lib[512];
   int has_env = 0;
   size_t i;
@@ -936,14 +936,12 @@ c_orm_odbc_load_driver_manager(const c_orm_odbc_api_t **out_api) {
 
   if (g_odbc_mock_api) {
     *out_api = g_odbc_mock_api;
-    LOADER_UNLOCK();
-    return C_ORM_OK;
+    goto cleanup;
   }
 
   if (g_odbc_dyn_loaded) {
     *out_api = &g_odbc_dyn_api;
-    LOADER_UNLOCK();
-    return C_ORM_OK;
+    goto cleanup;
   }
 
 #if defined(C_ORM_LINK_ODBC)
@@ -984,24 +982,20 @@ c_orm_odbc_load_driver_manager(const c_orm_odbc_api_t **out_api) {
   g_odbc_dyn_api.SQLPrimaryKeys = SQLPrimaryKeys;
   g_odbc_dyn_loaded = 1;
   *out_api = &g_odbc_dyn_api;
-  LOADER_UNLOCK();
-  return C_ORM_OK;
+  goto cleanup;
 #else
   rc = loader_getenv_opt(env_lib, sizeof(env_lib), "C_ORM_ODBC_LIB", &has_env);
   if (rc != C_ORM_OK) {
-    LOADER_UNLOCK();
-    return rc;
+    goto cleanup;
   }
   if (has_env) {
     rc = try_load_candidate(env_lib, &g_odbc_lib_handle, &g_odbc_dyn_api);
     if (rc != C_ORM_OK) {
-      LOADER_UNLOCK();
-      return rc;
+      goto cleanup;
     }
     g_odbc_dyn_loaded = 1;
     *out_api = &g_odbc_dyn_api;
-    LOADER_UNLOCK();
-    return C_ORM_OK;
+    goto cleanup;
   }
 
   for (i = 0; candidates[i] != NULL; i++) {
@@ -1009,19 +1003,21 @@ c_orm_odbc_load_driver_manager(const c_orm_odbc_api_t **out_api) {
     if (rc == C_ORM_OK) {
       g_odbc_dyn_loaded = 1;
       *out_api = &g_odbc_dyn_api;
-      LOADER_UNLOCK();
-      return C_ORM_OK;
+      goto cleanup;
     }
   }
 
-  LOADER_UNLOCK();
-  return C_ORM_ERROR_DRIVER_LOAD;
+  rc = C_ORM_ERROR_DRIVER_LOAD;
 #endif
+
+cleanup:
+  LOADER_UNLOCK();
+  return rc;
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_db2_load_cli(const c_orm_odbc_api_t **out_api,
                                               int *out_is_direct_db2_cli) {
-  c_orm_error_t rc;
+  c_orm_error_t rc = C_ORM_OK;
   char env_lib[512];
   char db2_home[512];
   char *home_candidate = NULL;
@@ -1052,8 +1048,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_load_cli(const c_orm_odbc_api_t **out_api,
     if (out_is_direct_db2_cli) {
       *out_is_direct_db2_cli = g_db2_mock_is_direct;
     }
-    LOADER_UNLOCK();
-    return C_ORM_OK;
+    goto cleanup;
   }
 
   if (g_db2_dyn_loaded) {
@@ -1061,34 +1056,29 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_load_cli(const c_orm_odbc_api_t **out_api,
     if (out_is_direct_db2_cli) {
       *out_is_direct_db2_cli = 1;
     }
-    LOADER_UNLOCK();
-    return C_ORM_OK;
+    goto cleanup;
   }
 
   rc = loader_getenv_opt(env_lib, sizeof(env_lib), "C_ORM_DB2_LIB", &has_env);
   if (rc != C_ORM_OK) {
-    LOADER_UNLOCK();
-    return rc;
+    goto cleanup;
   }
   if (has_env) {
     rc = try_load_candidate(env_lib, &g_db2_lib_handle, &g_db2_dyn_api);
     if (rc != C_ORM_OK) {
-      LOADER_UNLOCK();
-      return rc;
+      goto cleanup;
     }
     g_db2_dyn_loaded = 1;
     *out_api = &g_db2_dyn_api;
     if (out_is_direct_db2_cli) {
       *out_is_direct_db2_cli = 1;
     }
-    LOADER_UNLOCK();
-    return C_ORM_OK;
+    goto cleanup;
   }
 
   rc = loader_getenv_opt(db2_home, sizeof(db2_home), "IBM_DB_HOME", &has_env);
   if (rc != C_ORM_OK) {
-    LOADER_UNLOCK();
-    return rc;
+    goto cleanup;
   }
   if (has_env) {
 #if defined(_WIN32)
@@ -1099,20 +1089,19 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_load_cli(const c_orm_odbc_api_t **out_api,
     rc = c_orm_fs_join_path(db2_home, "lib64/libdb2.so", &home_candidate);
 #endif
     if (rc != C_ORM_OK) {
-      LOADER_UNLOCK();
-      return rc;
+      goto cleanup;
     }
     rc = try_load_candidate(home_candidate, &g_db2_lib_handle, &g_db2_dyn_api);
-    c_orm_system_free(home_candidate);
     if (rc == C_ORM_OK) {
       g_db2_dyn_loaded = 1;
       *out_api = &g_db2_dyn_api;
       if (out_is_direct_db2_cli) {
         *out_is_direct_db2_cli = 1;
       }
-      LOADER_UNLOCK();
-      return C_ORM_OK;
+      goto cleanup;
     }
+    c_orm_system_free(home_candidate);
+    home_candidate = NULL;
   }
 
   for (i = 0; db2_candidates[i] != NULL; i++) {
@@ -1124,11 +1113,15 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_load_cli(const c_orm_odbc_api_t **out_api,
       if (out_is_direct_db2_cli) {
         *out_is_direct_db2_cli = 1;
       }
-      LOADER_UNLOCK();
-      return C_ORM_OK;
+      goto cleanup;
     }
   }
 
   LOADER_UNLOCK();
   return c_orm_odbc_load_driver_manager(out_api);
+
+cleanup:
+  c_orm_system_free(home_candidate);
+  LOADER_UNLOCK();
+  return rc;
 }

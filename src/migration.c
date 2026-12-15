@@ -143,7 +143,7 @@ c_orm_error_t parse_migration_file(const char *filepath,
   }
 
   if (file_size == 0) {
-    return c_orm_system_free(file_data);
+    goto cleanup;
   }
 
   up_start = strstr(file_data, up_marker);
@@ -178,8 +178,7 @@ c_orm_error_t parse_migration_file(const char *filepath,
   if (up_start && up_len > 0) {
     rc = c_orm_system_malloc(up_len + 1, (void **)&up_stmt);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(file_data);
-      return rc;
+      goto cleanup;
     }
     memcpy(up_stmt, up_start, up_len);
     up_stmt[up_len] = '\0';
@@ -189,14 +188,20 @@ c_orm_error_t parse_migration_file(const char *filepath,
   if (down_start && down_len > 0) {
     rc = c_orm_system_malloc(down_len + 1, (void **)&down_stmt);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(file_data);
-      migration_statements_free(out);
-      return rc;
+      goto cleanup;
     }
     memcpy(down_stmt, down_start, down_len);
     down_stmt[down_len] = '\0';
     out->down_statement = down_stmt;
   }
 
-  return c_orm_system_free(file_data);
+cleanup: {
+  c_orm_error_t frc;
+  if (rc != C_ORM_OK) {
+    migration_statements_free(out);
+  }
+  frc = c_orm_system_free(file_data);
+  return (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)frc);
+}
 }

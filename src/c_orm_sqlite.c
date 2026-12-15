@@ -229,7 +229,9 @@ static pthread_mutex_t g_sqlite_loader_mutex = PTHREAD_MUTEX_INITIALIZER;
 #else
 #define SQLITE_LOADER_LOCK()                                                   \
   do {                                                                         \
-    pthread_mutex_lock(&g_sqlite_loader_mutex);                                \
+    if (pthread_mutex_lock(&g_sqlite_loader_mutex) != 0) {                     \
+      return C_ORM_ERROR_BUSY;                                                 \
+    }                                                                          \
   } while (0)
 #define SQLITE_LOADER_UNLOCK()                                                 \
   do {                                                                         \
@@ -607,7 +609,7 @@ static c_orm_error_t sqlite_prepare(c_orm_db_t *db, const char *sql,
   }
   *out_query = NULL;
   db_data = (struct sqlite_db_data *)db->driver_data;
-  if (!db_data) {
+  if (!db_data || !db_data->db) {
     LOG_DEBUG("sqlite_prepare: missing db_data");
     return C_ORM_ERROR_MEMORY;
   }
@@ -622,24 +624,23 @@ static c_orm_error_t sqlite_prepare(c_orm_db_t *db, const char *sql,
   rc = c_orm_system_calloc(1, sizeof(sqlite_stmt_t), (void **)&stmt_handle);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("sqlite_prepare: OOM query");
-    return rc;
+    goto cleanup;
   }
 
   rc = c_orm_system_calloc(1, sizeof(struct sqlite_query_data),
                            (void **)&q_data);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(stmt_handle);
     LOG_DEBUG("sqlite_prepare: OOM query data");
-    return rc;
+    goto cleanup;
   }
 
   if (sqlite3_prepare_v2(db_data->db, sql, -1, &q_data->stmt, NULL) !=
           SQLITE_OK ||
       !q_data->stmt) {
-    c_orm_system_free(q_data);
-    c_orm_system_free(stmt_handle);
+    sqlite3_finalize(q_data->stmt);
     LOG_DEBUG("sqlite_prepare: prepare failed");
-    return sqlite_record_error(db, C_ORM_ERROR_SQL);
+    rc = sqlite_record_error(db, C_ORM_ERROR_SQL);
+    goto cleanup;
   }
 
   q_data->db = db;
@@ -648,6 +649,11 @@ static c_orm_error_t sqlite_prepare(c_orm_db_t *db, const char *sql,
 
   LOG_DEBUG("sqlite_prepare: exit");
   return C_ORM_OK;
+
+cleanup:
+  c_orm_system_free(q_data);
+  c_orm_system_free(stmt_handle);
+  return rc;
 }
 
 /**
@@ -1408,36 +1414,32 @@ C_ORM_EXPORT c_orm_error_t c_orm_sqlite_connect(const char *url,
   }
   *out_db = NULL;
 
-  db = NULL;
-  rc = c_orm_system_calloc(1, sizeof(c_orm_db_t), (void **)&db);
-  if (rc != C_ORM_OK) {
-    LOG_DEBUG("c_orm_sqlite_connect: OOM db");
-    return rc;
-  }
-
-  data = NULL;
-  rc = c_orm_system_calloc(1, sizeof(struct sqlite_db_data), (void **)&data);
-  if (rc != C_ORM_OK) {
-    c_orm_system_free(db);
-    LOG_DEBUG("c_orm_sqlite_connect: OOM data");
-    return rc;
-  }
-
 #ifdef C_ORM_SQLITE_DYNAMIC
   rc = c_orm_load_sqlite3();
   if (rc != C_ORM_OK) {
-    c_orm_system_free(data);
-    c_orm_system_free(db);
     return rc;
   }
 #endif
 
+  db = NULL;
+  data = NULL;
+  rc = c_orm_system_calloc(1, sizeof(c_orm_db_t), (void **)&db);
+  if (rc != C_ORM_OK) {
+    LOG_DEBUG("c_orm_sqlite_connect: OOM db");
+    goto cleanup;
+  }
+
+  rc = c_orm_system_calloc(1, sizeof(struct sqlite_db_data), (void **)&data);
+  if (rc != C_ORM_OK) {
+    LOG_DEBUG("c_orm_sqlite_connect: OOM data");
+    goto cleanup;
+  }
+
   if (sqlite3_open(url, &data->db) != SQLITE_OK) {
     sqlite3_close(data->db);
-    c_orm_system_free(data);
-    c_orm_system_free(db);
     LOG_DEBUG("c_orm_sqlite_connect: sqlite3_open failed");
-    return C_ORM_ERROR_CONNECTION;
+    rc = C_ORM_ERROR_CONNECTION;
+    goto cleanup;
   }
 
   db->vtable = &sqlite_vtable;
@@ -1447,6 +1449,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_sqlite_connect(const char *url,
 
   LOG_DEBUG("c_orm_sqlite_connect: exit");
   return C_ORM_OK;
+
+cleanup:
+  c_orm_system_free(data);
+  c_orm_system_free(db);
+  return rc;
 }
 
 /**

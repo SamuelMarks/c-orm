@@ -24,6 +24,21 @@ extern "C" {
 /** @brief Countdown for mock malloc in c_to_sql tests. */
 static int c2s_oom_countdown = -1;
 
+/** @brief Countdown before c2s_mock_free returns C_ORM_ERROR_MEMORY. */
+static int c2s_free_fail_countdown = -1;
+
+/**
+ * @brief Mock free returning C_ORM_ERROR_MEMORY when countdown hits zero.
+ * @param ptr Memory pointer to release.
+ * @return C_ORM_OK or C_ORM_ERROR_MEMORY.
+ */
+static c_orm_error_t c2s_mock_free(void *ptr) {
+  int fail = (c2s_free_fail_countdown == 0);
+  c2s_free_fail_countdown -= (c2s_free_fail_countdown >= 0);
+  c_orm_default_free(ptr);
+  return (c_orm_error_t)(fail * (int)C_ORM_ERROR_MEMORY);
+}
+
 /**
  * @brief Mock malloc for c_to_sql OOM testing.
  * @param size Allocation size in bytes.
@@ -1768,6 +1783,23 @@ TEST test_c_to_sql_exhaustive_db2_odbc_and_oom(void) {
         ASSERT(ap_cd < 50);
       }
       c_orm_mock_string_builder_append_countdown = -1;
+    }
+
+    /* sb_finish_into string_builder_free failure cleans up duplicated output */
+    {
+      char *iq = (char *)1;
+      c_orm_malloc_fn_t old_m = c_orm_malloc;
+      c_orm_realloc_fn_t old_r = c_orm_realloc;
+      c_orm_free_fn_t old_f = c_orm_free;
+      ASSERT_EQ(C_ORM_OK,
+                c_orm_set_allocators(c_orm_default_malloc,
+                                     c_orm_default_realloc, c2s_mock_free));
+      c2s_free_fail_countdown = 0;
+      ASSERT_EQ(C_ORM_ERROR_MEMORY,
+                cdd_c_get_zos_schema_inspection_query("S.T", &iq));
+      c2s_free_fail_countdown = -1;
+      ASSERT_EQ(C_ORM_OK, c_orm_set_allocators(old_m, old_r, old_f));
+      ASSERT_EQ(NULL, iq);
     }
   }
 

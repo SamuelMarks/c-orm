@@ -3189,6 +3189,70 @@ TEST test_copybook_wire_exhaustive_and_oom(void) {
       ASSERT_EQ(C_ORM_OK, c_orm_reset_allocators());
     }
 
+    /* FOR BIT DATA ODO array unpack and OOM */
+    {
+      c_orm_cobol_record_t *btodo_rec = NULL;
+      c_orm_column_meta_t bt_cols[2];
+      c_orm_table_meta_t bt_meta;
+      TestWireExhaust bt_in;
+      TestWireExhaust bt_out;
+      unsigned char bt_raw[32];
+      size_t bt_len = 0;
+
+      ASSERT_EQ(C_ORM_OK,
+                c_orm_copybook_parse_string(
+                    "EXEC SQL DECLARE BTODO TABLE (BA CHAR(2) FOR BIT DATA)"
+                    " END-EXEC.\n"
+                    "01 BTODO.\n"
+                    "  05 N PIC 9(2) COMP.\n"
+                    "  05 BA PIC X(2) OCCURS 1 TO 2 DEPENDING ON N.\n",
+                    C_ORM_COBOL_FORMAT_FREE, NULL, 0, &btodo_rec));
+      memset(bt_cols, 0, sizeof(bt_cols));
+      bt_cols[0].name = "n";
+      bt_cols[0].type = C_ORM_TYPE_INT32;
+      bt_cols[0].offset = offsetof(TestWireExhaust, odo_cnt);
+      bt_cols[1].name = "ba";
+      bt_cols[1].type = C_ORM_TYPE_ARRAY;
+      bt_cols[1].offset = offsetof(TestWireExhaust, arr_str);
+      memset(&bt_meta, 0, sizeof(bt_meta));
+      bt_meta.name = "BTODO";
+      bt_meta.columns = bt_cols;
+      bt_meta.num_columns = 2;
+      bt_meta.struct_size = sizeof(bt_in);
+
+      memset(&bt_in, 0, sizeof(bt_in));
+      bt_in.odo_cnt = 1;
+      bt_in.arr_str.data = (void *)one_str;
+      bt_in.arr_str.length = 1;
+      ASSERT_EQ(C_ORM_OK, c_orm_copybook_pack_struct(
+                              btodo_rec, &bt_meta, &bt_in, C_ORM_CP_UTF8, 1,
+                              bt_raw, sizeof(bt_raw), &bt_len));
+
+      ASSERT_EQ(C_ORM_OK, c_orm_set_allocators(cpy_oom_malloc, cpy_oom_realloc,
+                                               cpy_oom_free));
+      for (step = 0;; ++step) {
+        memset(&bt_out, 0, sizeof(bt_out));
+        g_cpy_oom_countdown = step;
+        rc = c_orm_copybook_unpack_struct(btodo_rec, &bt_meta, bt_raw, bt_len,
+                                          C_ORM_CP_UTF8, 1, &bt_out);
+        g_cpy_oom_countdown = -1;
+        if (bt_out.arr_str.data) {
+          for (k = 0; k < bt_out.arr_str.length; ++k) {
+            ASSERT_EQ(C_ORM_OK,
+                      c_orm_system_free(((char **)bt_out.arr_str.data)[k]));
+          }
+          ASSERT_EQ(C_ORM_OK, c_orm_system_free(bt_out.arr_str.data));
+        }
+        if (rc == C_ORM_OK) {
+          break;
+        }
+        ASSERT_EQ(C_ORM_ERROR_MEMORY, rc);
+        ASSERT(step < 20);
+      }
+      ASSERT_EQ(C_ORM_OK, c_orm_reset_allocators());
+      ASSERT_EQ(C_ORM_OK, c_orm_copybook_record_free(btodo_rec));
+    }
+
     /* Synthetic unresolved ODO name & nested ODO error percolation */
     {
       c_orm_cobol_field_t bad_odo_f;
@@ -3845,6 +3909,27 @@ TEST test_copybook_codegen_and_cli_exhaustive(void) {
     c_orm_mock_string_builder_get_fail = 1;
     ASSERT_NEQ(C_ORM_OK, c_orm_copybook_generate_c_files(rec, "test_cg_out2"));
     c_orm_mock_string_builder_get_fail = 0;
+#ifdef C_ORM_TEST_ALLOCATOR
+    {
+      int ex_h = 1;
+      int ex_c = 1;
+      c_orm_mock_codegen_io_fail = 4;
+      ASSERT_EQ(C_ORM_ERROR_IO,
+                c_orm_copybook_generate_c_files(rec, "test_cg_out2"));
+      c_orm_mock_codegen_io_fail = 0;
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_exists("test_cg_out2/Models.h", &ex_h));
+      ASSERT_EQ(0, ex_h);
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_exists("test_cg_out2/Models.c", &ex_c));
+      ASSERT_EQ(0, ex_c);
+
+      c_orm_mock_fclose_fail = 1;
+      ASSERT_EQ(C_ORM_ERROR_IO,
+                c_orm_copybook_generate_c_files(rec, "test_cg_out2"));
+      c_orm_mock_fclose_fail = 0;
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_exists("test_cg_out2/Models.h", &ex_h));
+      ASSERT_EQ(0, ex_h);
+    }
+#endif
     ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("test_cg_out2", NULL));
 
     c_orm_mock_string_builder_get_fail = 1;

@@ -902,9 +902,9 @@ static c_orm_error_t c_orm_fs_stream_cleanup_free(FILE *fp) {
 }
 
 /**
- * @brief Best-effort removal of a staging `cfs_path` during atomic write error
- * recovery.
- * @param p Staging `cfs_path` to unlink.
+ * @brief Best-effort removal of a staging or partial destination `cfs_path`
+ * during write error recovery.
+ * @param p Target `cfs_path` to unlink.
  * @return `C_ORM_OK` on removal, or `C_ORM_ERROR_IO` if unlink failed.
  */
 static c_orm_error_t c_orm_fs_stage_cleanup_free(const cfs_path *p) {
@@ -1641,7 +1641,6 @@ NO_DISCARD C_ORM_EXPORT c_orm_error_t c_orm_fs_read_file_text(const char *path,
   alloc_sz = (size_t)file_sz;
   rc = c_orm_system_malloc(alloc_sz + 1U, (void **)&buf);
   if (rc != C_ORM_OK) {
-    c_orm_fs_stream_cleanup_free(fp);
     goto cleanup;
   }
 
@@ -1657,9 +1656,9 @@ NO_DISCARD C_ORM_EXPORT c_orm_error_t c_orm_fs_read_file_text(const char *path,
     }
 #endif
     crc = c_orm_fclose(fp);
+    fp = NULL;
     io_err += (crc != C_ORM_OK);
     if (io_err != 0) {
-      c_orm_system_free(buf);
       rc = C_ORM_ERROR_IO;
       goto cleanup;
     }
@@ -1667,12 +1666,15 @@ NO_DISCARD C_ORM_EXPORT c_orm_error_t c_orm_fs_read_file_text(const char *path,
 
   buf[nread] = '\0';
   *out_text = buf;
+  buf = NULL;
   if (out_len) {
     *out_len = nread;
   }
   rc = C_ORM_OK;
 
 cleanup:
+  c_orm_fs_stream_cleanup_free(fp);
+  c_orm_system_free(buf);
   cfs_path_destroy(&raw_p);
   return rc;
 }
@@ -1751,9 +1753,7 @@ NO_DISCARD C_ORM_EXPORT c_orm_error_t c_orm_fs_write_file_text(
   }
 #endif
   if (io_err != 0) {
-    if (atomic) {
-      c_orm_fs_stage_cleanup_free(&stage_p);
-    }
+    c_orm_fs_stage_cleanup_free(atomic ? &stage_p : &dst_p);
     rc = C_ORM_ERROR_IO;
     goto cleanup;
   }

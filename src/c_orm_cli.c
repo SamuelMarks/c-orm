@@ -336,6 +336,8 @@ static c_orm_error_t cli_generate_migration(const char *db_str,
   size_t tlen = 0;
   FILE *fp_up = NULL;
   FILE *fp_down = NULL;
+  int up_created = 0;
+  int down_created = 0;
   size_t i;
   int has_existing_table = 0;
   c_orm_error_t rc;
@@ -364,15 +366,14 @@ static c_orm_error_t cli_generate_migration(const char *db_str,
   cli_conn_cleanup_free(db);
 
   if (schema->num_props == 0) {
-    cli_schema_cleanup_free(schema);
-    return C_ORM_ERROR_NOT_FOUND;
+    rc = C_ORM_ERROR_NOT_FOUND;
+    goto gen_cleanup;
   }
 
   rc = c_orm_migration_load_dir(dir_path, &migs, &migs_count);
   if (rc != C_ORM_OK) {
     if (rc != C_ORM_ERROR_NOT_FOUND) {
-      cli_schema_cleanup_free(schema);
-      return rc;
+      goto gen_cleanup;
     }
     migs = NULL;
     migs_count = 0;
@@ -424,12 +425,12 @@ static c_orm_error_t cli_generate_migration(const char *db_str,
   if (rc != C_ORM_OK) {
     goto gen_cleanup;
   }
+  up_created = 1;
   rc = C_ORM_FOPEN(&fp_down, down_file, "wb");
   if (rc != C_ORM_OK) {
-    fclose(fp_up);
-    cli_file_rm_cleanup_free(up_file);
     goto gen_cleanup;
   }
+  down_created = 1;
 
   if (has_existing_table) {
     for (i = 0; i < schema->num_props; ++i) {
@@ -437,10 +438,6 @@ static c_orm_error_t cli_generate_migration(const char *db_str,
       rc = cli_check_col_in_migrations(migs, migs_count, table_name,
                                        schema->props[i].name, &has_col);
       if (rc != C_ORM_OK) {
-        fclose(fp_up);
-        fclose(fp_down);
-        cli_file_rm_cleanup_free(up_file);
-        cli_file_rm_cleanup_free(down_file);
         goto gen_cleanup;
       }
       if (!has_col) {
@@ -460,12 +457,34 @@ static c_orm_error_t cli_generate_migration(const char *db_str,
     fprintf(fp_down, "DROP TABLE %s;\n", table_name);
   }
 
-  fclose(fp_up);
-  fclose(fp_down);
+  {
+    int up_ferr = ferror(fp_up);
+    c_orm_error_t up_crc = c_orm_fclose(fp_up);
+    int dn_ferr = ferror(fp_down);
+    c_orm_error_t dn_crc = c_orm_fclose(fp_down);
+    int io_err = (up_ferr != 0) + (up_crc != C_ORM_OK) + (dn_ferr != 0) +
+                 (dn_crc != C_ORM_OK);
+    fp_up = NULL;
+    fp_down = NULL;
+    if (io_err != 0) {
+      rc = C_ORM_ERROR_IO;
+      goto gen_cleanup;
+    }
+  }
   printf("Generated %s and %s\n", up_file, down_file);
   rc = C_ORM_OK;
 
-gen_cleanup:;
+gen_cleanup:
+  c_orm_fclose(fp_down);
+  c_orm_fclose(fp_up);
+  if (rc != C_ORM_OK) {
+    if (down_created) {
+      cli_file_rm_cleanup_free(down_file);
+    }
+    if (up_created) {
+      cli_file_rm_cleanup_free(up_file);
+    }
+  }
   c_orm_system_free(down_file);
   c_orm_system_free(up_file);
   cli_migs_cleanup_free(migs, migs_count);
@@ -558,56 +577,62 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
     char *up_file = NULL;
     char *down_file = NULL;
     FILE *fp = NULL;
+    int up_created = 0;
 
     if (!arg_name) {
       printf("Error: 'create' requires a migration name.\n");
       rc = C_ORM_ERROR_UNKNOWN;
-      goto cleanup;
+      goto create_cleanup;
     }
 
     rc = C_ORM_SPRINTF(up_leaf, sizeof(up_leaf), "%s.up.sql", arg_name);
     if (rc != C_ORM_OK) {
-      goto cleanup;
+      goto create_cleanup;
     }
     rc = C_ORM_SPRINTF(down_leaf, sizeof(down_leaf), "%s.down.sql", arg_name);
     if (rc != C_ORM_OK) {
-      goto cleanup;
+      goto create_cleanup;
     }
     rc = c_orm_fs_join_path(dir_path, up_leaf, &up_file);
     if (rc != C_ORM_OK) {
-      goto cleanup;
+      goto create_cleanup;
     }
     rc = c_orm_fs_join_path(dir_path, down_leaf, &down_file);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(up_file);
-      goto cleanup;
+      goto create_cleanup;
     }
 
     rc = C_ORM_FOPEN(&fp, up_file, "w");
     if (rc != C_ORM_OK) {
       LOG_DEBUG("c_orm_cli_run: IO error opening up_file");
-      c_orm_system_free(down_file);
-      c_orm_system_free(up_file);
       rc = C_ORM_ERROR_IO;
-      goto cleanup;
+      goto create_cleanup;
     }
-    fclose(fp);
+    up_created = 1;
+    c_orm_fclose(fp);
     fp = NULL;
     printf("Created %s\n", up_file);
 
     rc = C_ORM_FOPEN(&fp, down_file, "w");
     if (rc != C_ORM_OK) {
       LOG_DEBUG("c_orm_cli_run: IO error opening down_file");
-      cli_file_rm_cleanup_free(up_file);
-      c_orm_system_free(down_file);
-      c_orm_system_free(up_file);
       rc = C_ORM_ERROR_IO;
-      goto cleanup;
+      goto create_cleanup;
     }
-    fclose(fp);
+    c_orm_fclose(fp);
+    fp = NULL;
     printf("Created %s\n", down_file);
+
+  create_cleanup:
+    c_orm_fclose(fp);
+    if (rc != C_ORM_OK && up_created) {
+      cli_file_rm_cleanup_free(up_file);
+    }
     c_orm_system_free(down_file);
     c_orm_system_free(up_file);
+    if (rc != C_ORM_OK) {
+      goto cleanup;
+    }
 
   } else if (strcmp(command, "generate") == 0) {
     rc = cli_generate_migration(db_str, dir_path, arg_name);
@@ -637,51 +662,50 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
     if (argc < 4 || argv[2][0] == '-' || argv[3][0] == '-') {
       printf("Error: 'cpy2c' requires <input.cpy> and <out_dir>.\n");
       rc = C_ORM_ERROR_UNKNOWN;
-      goto cleanup;
+      goto cpy2c_cleanup;
     }
     for (opt_i = 4; opt_i < argc; ++opt_i) {
       if (strcmp(argv[opt_i], "--format") == 0 && opt_i + 1 < argc) {
         rc = cli_parse_cobol_format(argv[++opt_i], &cpy_fmt);
         if (rc != C_ORM_OK) {
-          cli_replace_pairs_free(rep_bufs, num_reps);
-          goto cleanup;
+          goto cpy2c_cleanup;
         }
       } else if (strcmp(argv[opt_i], "--replacing") == 0 && opt_i + 1 < argc) {
         rc =
             cli_add_replace_pair(argv[++opt_i], rep_pairs, rep_bufs, &num_reps);
         if (rc != C_ORM_OK) {
-          cli_replace_pairs_free(rep_bufs, num_reps);
-          goto cleanup;
+          goto cpy2c_cleanup;
         }
       } else {
-        cli_replace_pairs_free(rep_bufs, num_reps);
         rc = C_ORM_ERROR_VALIDATION;
-        goto cleanup;
+        goto cpy2c_cleanup;
       }
     }
 
     rc = c_orm_copybook_parse_file(
         argv[2], cpy_fmt, num_reps > 0 ? rep_pairs : NULL, num_reps, &rec);
     if (rc != C_ORM_OK) {
-      cli_replace_pairs_free(rep_bufs, num_reps);
       printf("Failed to parse COBOL Copybook (rc=%d).\n", (int)rc);
-      goto cleanup;
+      goto cpy2c_cleanup;
     }
-    cli_replace_pairs_free(rep_bufs, num_reps);
     rc = c_orm_fs_create_directories(argv[3]);
     if (rc != C_ORM_OK) {
-      c_orm_copybook_record_free(rec);
       printf("Failed to create output directory (rc=%d).\n", (int)rc);
-      goto cleanup;
+      goto cpy2c_cleanup;
     }
     rc = c_orm_copybook_generate_c_files(rec, argv[3]);
     if (rc != C_ORM_OK) {
-      c_orm_copybook_record_free(rec);
       printf("Failed to generate C89 files from Copybook (rc=%d).\n", (int)rc);
+      goto cpy2c_cleanup;
+    }
+    printf("COBOL Copybook C89 code generation successful.\n");
+
+  cpy2c_cleanup:
+    c_orm_copybook_record_free(rec);
+    cli_replace_pairs_free(rep_bufs, num_reps);
+    if (rc != C_ORM_OK) {
       goto cleanup;
     }
-    c_orm_copybook_record_free(rec);
-    printf("COBOL Copybook C89 code generation successful.\n");
   } else if (strcmp(command, "cpy2sql") == 0) {
     c_orm_cobol_format_t cpy_fmt = C_ORM_COBOL_FORMAT_AUTO;
     c_to_sql_dialect_t sql_dial = C_TO_SQL_DIALECT_DB2;
@@ -691,75 +715,70 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
     int opt_i;
     c_orm_cobol_record_t *rec = NULL;
     char *sql_out = NULL;
-    FILE *fp = NULL;
 
     if (argc < 4 || argv[2][0] == '-' || argv[3][0] == '-') {
       printf("Error: 'cpy2sql' requires <input.cpy> and <output.sql>.\n");
       rc = C_ORM_ERROR_UNKNOWN;
-      goto cleanup;
+      goto cpy2sql_cleanup;
     }
     for (opt_i = 4; opt_i < argc; ++opt_i) {
       if (strcmp(argv[opt_i], "--dialect") == 0 && opt_i + 1 < argc) {
         rc = cli_parse_sql_dialect(argv[++opt_i], &sql_dial);
         if (rc != C_ORM_OK) {
-          cli_replace_pairs_free(rep_bufs, num_reps);
-          goto cleanup;
+          goto cpy2sql_cleanup;
         }
       } else if (strcmp(argv[opt_i], "--format") == 0 && opt_i + 1 < argc) {
         rc = cli_parse_cobol_format(argv[++opt_i], &cpy_fmt);
         if (rc != C_ORM_OK) {
-          cli_replace_pairs_free(rep_bufs, num_reps);
-          goto cleanup;
+          goto cpy2sql_cleanup;
         }
       } else if (strcmp(argv[opt_i], "--replacing") == 0 && opt_i + 1 < argc) {
         rc =
             cli_add_replace_pair(argv[++opt_i], rep_pairs, rep_bufs, &num_reps);
         if (rc != C_ORM_OK) {
-          cli_replace_pairs_free(rep_bufs, num_reps);
-          goto cleanup;
+          goto cpy2sql_cleanup;
         }
       } else {
-        cli_replace_pairs_free(rep_bufs, num_reps);
         rc = C_ORM_ERROR_VALIDATION;
-        goto cleanup;
+        goto cpy2sql_cleanup;
       }
     }
 
     rc = c_orm_copybook_parse_file(
         argv[2], cpy_fmt, num_reps > 0 ? rep_pairs : NULL, num_reps, &rec);
     if (rc != C_ORM_OK) {
-      cli_replace_pairs_free(rep_bufs, num_reps);
       printf("Failed to parse COBOL Copybook (rc=%d).\n", (int)rc);
-      goto cleanup;
+      goto cpy2sql_cleanup;
     }
-    cli_replace_pairs_free(rep_bufs, num_reps);
     rc = c_orm_copybook_emit_sql_ddl(rec, sql_dial, &sql_out);
     if (rc != C_ORM_OK) {
-      c_orm_copybook_record_free(rec);
-      goto cleanup;
+      goto cpy2sql_cleanup;
     }
-    c_orm_copybook_record_free(rec);
-    rc = C_ORM_FOPEN(&fp, argv[3], "wb");
+    rc = c_orm_fs_write_file_text(argv[3], sql_out, 0, 0);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(sql_out);
-      rc = C_ORM_ERROR_IO;
+      goto cpy2sql_cleanup;
+    }
+    printf("COBOL Copybook SQL DDL generation successful.\n");
+
+  cpy2sql_cleanup:
+    c_orm_system_free(sql_out);
+    c_orm_copybook_record_free(rec);
+    cli_replace_pairs_free(rep_bufs, num_reps);
+    if (rc != C_ORM_OK) {
       goto cleanup;
     }
-    fputs(sql_out, fp);
-    fclose(fp);
-    c_orm_system_free(sql_out);
-    printf("COBOL Copybook SQL DDL generation successful.\n");
   } else if (strcmp(command, "sql2cpy") == 0) {
     c_orm_cobol_format_t cpy_fmt = C_ORM_COBOL_FORMAT_FIXED;
     int emit_dclgen = 0;
     int opt_i;
     FILE *fp = NULL;
+    c_orm_string_builder_t *sb = NULL;
     char *cpy_out = NULL;
 
     if (argc < 4 || argv[2][0] == '-' || argv[3][0] == '-') {
       printf("Error: 'sql2cpy' requires <schema.sql> and <output.cpy>.\n");
       rc = C_ORM_ERROR_UNKNOWN;
-      goto cleanup;
+      goto sql2cpy_cleanup;
     }
     for (opt_i = 4; opt_i < argc; ++opt_i) {
       if (strcmp(argv[opt_i], "--dclgen") == 0) {
@@ -767,68 +786,72 @@ c_orm_error_t c_orm_cli_run(int argc, char **argv) {
       } else if (strcmp(argv[opt_i], "--format") == 0 && opt_i + 1 < argc) {
         rc = cli_parse_cobol_format(argv[++opt_i], &cpy_fmt);
         if (rc != C_ORM_OK) {
-          goto cleanup;
+          goto sql2cpy_cleanup;
         }
         if (cpy_fmt == C_ORM_COBOL_FORMAT_AUTO) {
           rc = C_ORM_ERROR_VALIDATION;
-          goto cleanup;
+          goto sql2cpy_cleanup;
         }
       } else {
         rc = C_ORM_ERROR_VALIDATION;
-        goto cleanup;
+        goto sql2cpy_cleanup;
       }
     }
 
     rc = C_ORM_FOPEN(&fp, argv[2], "rb");
     if (rc != C_ORM_OK) {
       rc = C_ORM_ERROR_IO;
-      goto cleanup;
+      goto sql2cpy_cleanup;
     }
     {
       char chunk[1024];
       size_t got;
-      c_orm_string_builder_t *sb = NULL;
       const char *sql_text = NULL;
       rc = c_orm_string_builder_init(&sb);
       if (rc != C_ORM_OK) {
-        fclose(fp);
-        goto cleanup;
+        goto sql2cpy_cleanup;
       }
       while ((got = fread(chunk, 1, sizeof(chunk) - 1, fp)) > 0) {
         chunk[got] = '\0';
         rc = c_orm_string_builder_append(sb, chunk);
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          fclose(fp);
-          goto cleanup;
+          goto sql2cpy_cleanup;
         }
       }
-      fclose(fp);
-      fp = NULL;
+      {
+        int f_err = ferror(fp);
+        c_orm_error_t c_rc = c_orm_fclose(fp);
+        int r_err = (f_err != 0) + (c_rc != C_ORM_OK);
+        fp = NULL;
+        if (r_err != 0) {
+          rc = C_ORM_ERROR_IO;
+          goto sql2cpy_cleanup;
+        }
+      }
       rc = c_orm_string_builder_get(sb, &sql_text);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        goto cleanup;
+        goto sql2cpy_cleanup;
       }
       rc = c_orm_sql_to_copybook_emit(sql_text, cpy_fmt, emit_dclgen, &cpy_out);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
         printf("Failed to generate COBOL Copybook from SQL (rc=%d).\n",
                (int)rc);
-        goto cleanup;
+        goto sql2cpy_cleanup;
       }
-      c_orm_string_builder_free(sb);
     }
-    rc = C_ORM_FOPEN(&fp, argv[3], "wb");
+    rc = c_orm_fs_write_file_text(argv[3], cpy_out, 0, 0);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(cpy_out);
-      rc = C_ORM_ERROR_IO;
+      goto sql2cpy_cleanup;
+    }
+    printf("SQL to COBOL Copybook generation successful.\n");
+
+  sql2cpy_cleanup:
+    c_orm_fclose(fp);
+    c_orm_string_builder_free(sb);
+    c_orm_system_free(cpy_out);
+    if (rc != C_ORM_OK) {
       goto cleanup;
     }
-    fputs(cpy_out, fp);
-    fclose(fp);
-    c_orm_system_free(cpy_out);
-    printf("SQL to COBOL Copybook generation successful.\n");
   } else if (strcmp(command, "migrate") == 0) {
     c_orm_db_t *db = NULL;
     c_orm_migration_options_t opts;

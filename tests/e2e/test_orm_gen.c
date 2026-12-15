@@ -312,6 +312,21 @@ TEST test_orm_gen_basic(void) {
     }
     c_orm_mock_safe_crt_countdown = -1;
     remove("test_test_gen_models.c");
+
+    {
+      int fc_exists = 1;
+      config.model_header = "test_gen_fclose.h";
+      c_orm_mock_fclose_fail = 1;
+      rc_err = openapi_orm_generate(&spec, &config);
+      c_orm_mock_fclose_fail = 0;
+      ASSERT_EQ(C_ORM_ERROR_IO, rc_err);
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_exists("test_gen_fclose.h", &fc_exists));
+      ASSERT_EQ(0, fc_exists);
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_exists("test_gen_fclose.c", &fc_exists));
+      ASSERT_EQ(0, fc_exists);
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_remove("test_test_gen_fclose.c", NULL));
+      config.model_header = "test_gen_models.h";
+    }
   }
 #endif
 

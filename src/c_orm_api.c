@@ -886,6 +886,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_hydrate_row(c_orm_db_t *db,
 
   /* Dynamic nested hydration for prefix columns (e.g. "company_id") */
   if (db->vtable->get_column_count && db->vtable->get_column_name) {
+    int had_prefix_nested = 0;
     rc = db->vtable->get_column_count(query, &col_count);
     if (rc != C_ORM_OK) {
       goto cleanup;
@@ -933,6 +934,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_hydrate_row(c_orm_db_t *db,
                         goto cleanup;
                       }
                       *(void **)target_data_ptr = nested_struct;
+                      had_prefix_nested = 1;
                       if (has_ctx) {
                         ctx->is_loaded = 1;
                       }
@@ -997,6 +999,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_hydrate_row(c_orm_db_t *db,
                       }
                       if (str_val) {
                         char **dst = (char **)field_ptr;
+                        c_orm_system_free(*dst);
                         *dst = NULL;
                         rc = c_orm_system_malloc(strlen(str_val) + 1,
                                                  (void **)dst);
@@ -1033,27 +1036,36 @@ C_ORM_EXPORT c_orm_error_t c_orm_hydrate_row(c_orm_db_t *db,
                     default:
                       break;
                     }
-
-                    /* If this is the last column for this relation, try
-                     * caching it */
-                    if (tc == rel->target_meta->num_columns - 1) {
-                      void *cached_nested = NULL;
-                      rc = c_orm_hydrate_cache_row(
-                          db, rel->target_meta, nested_struct, &cached_nested);
-                      if (rc != C_ORM_OK) {
-                        goto cleanup;
-                      }
-                      if (cached_nested != nested_struct) {
-                        c_orm_columns_free(rel->target_meta, nested_struct);
-                        c_orm_system_free(nested_struct);
-                      }
-                      *(void **)target_data_ptr = cached_nested;
-                    }
                   }
                 }
                 break;
               }
             }
+          }
+        }
+      }
+    }
+    if (had_prefix_nested) {
+      size_t rel_i;
+      for (rel_i = 0; rel_i < meta->num_relations; rel_i++) {
+        const c_orm_relation_meta_t *rel = &meta->relations[rel_i];
+        if (rel->type == C_ORM_RELATION_ONE_TO_ONE ||
+            rel->type == C_ORM_RELATION_BELONGS_TO) {
+          void **slot =
+              (void **)(void *)((char *)out_struct + rel->data_offset);
+          void *nested_struct = *slot;
+          if (nested_struct) {
+            void *cached_nested = NULL;
+            rc = c_orm_hydrate_cache_row(db, rel->target_meta, nested_struct,
+                                         &cached_nested);
+            if (rc != C_ORM_OK) {
+              goto cleanup;
+            }
+            if (cached_nested != nested_struct) {
+              c_orm_columns_free(rel->target_meta, nested_struct);
+              c_orm_system_free(nested_struct);
+            }
+            *slot = cached_nested;
           }
         }
       }
@@ -1526,37 +1538,22 @@ c_orm_find_by_id_int32(c_orm_db_t *db, const c_orm_table_meta_t *meta,
 
   rc = db->vtable->bind_int32(query, 1, id_val);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_find_by_id_int32: exit");
-    return rc;
+    goto find_i32_err;
   }
 
   rc = db->vtable->step(query, &has_row);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_find_by_id_int32: exit");
-    return rc;
+    goto find_i32_err;
   }
 
   if (!has_row) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_find_by_id_int32: exit");
-    return C_ORM_ERROR_NOT_FOUND;
+    rc = C_ORM_ERROR_NOT_FOUND;
+    goto find_i32_err;
   }
 
   rc = c_orm_hydrate_row(db, query, meta, out_struct);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_find_by_id_int32: exit");
-    return rc;
+    goto find_i32_err;
   }
   rc = c_orm_finalize_cached(db, query);
   if (rc != C_ORM_OK) {
@@ -1564,6 +1561,14 @@ c_orm_find_by_id_int32(c_orm_db_t *db, const c_orm_table_meta_t *meta,
   }
   LOG_DEBUG("c_orm_find_by_id_int32: exit");
   return rc;
+
+find_i32_err: {
+  c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
+  if (fin_rc != C_ORM_OK)
+    return fin_rc;
+  LOG_DEBUG("c_orm_find_by_id_int32: exit");
+  return rc;
+}
 }
 
 C_ORM_EXPORT c_orm_error_t
@@ -1643,8 +1648,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relation_int32(
     const char *relation_name, void *out_struct) {
   c_orm_error_t rc;
 
-  c_orm_query_t *query;
-  c_orm_string_builder_t *sb;
+  c_orm_query_t *query = NULL;
+  c_orm_string_builder_t *sb = NULL;
   int has_row;
   size_t i;
   const c_orm_relation_meta_t *rel = NULL;
@@ -1725,220 +1730,174 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relation_int32(
    * p.local_key = c.foreign_key WHERE p.pk = ? */
   rc = c_orm_string_builder_append(sb, "SELECT ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup_pre_parent;
   }
   /* Select all from parent */
   for (i = 0; i < meta->num_columns; i++) {
     if (i > 0) {
       rc = c_orm_string_builder_append(sb, ", ");
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup_pre_parent;
       }
     }
     rc = c_orm_string_builder_append(sb, "p.");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, meta->columns[i].name);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
   }
   /* Select all from child */
   for (i = 0; i < target_meta->num_columns; i++) {
     rc = c_orm_string_builder_append(sb, ", ");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, "c.");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, target_meta->columns[i].name);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
   }
 
   rc = c_orm_string_builder_append(sb, " FROM ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup_pre_parent;
   }
   rc = c_orm_string_builder_append(sb, meta->name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup_pre_parent;
   }
   rc = c_orm_string_builder_append(sb, " p ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup_pre_parent;
   }
 
   if (rel->type == C_ORM_RELATION_MANY_TO_MANY) {
     rc = c_orm_string_builder_append(sb, "LEFT JOIN ");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, rel->join_table);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, " j ON p.");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, rel->local_key);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, " = j.");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, rel->join_local_key);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, " LEFT JOIN ");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, target_meta->name);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, " c ON j.");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, rel->join_foreign_key);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, " = c.");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, rel->foreign_key);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
   } else {
     rc = c_orm_string_builder_append(sb, "LEFT JOIN ");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, target_meta->name);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, " c ON p.");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, rel->local_key);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, " = c.");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
     rc = c_orm_string_builder_append(sb, rel->foreign_key);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup_pre_parent;
     }
   }
 
   rc = c_orm_string_builder_append(sb, " WHERE p.");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup_pre_parent;
   }
   rc = c_orm_string_builder_append(sb, pk_col->name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup_pre_parent;
   }
   rc = c_orm_string_builder_append(sb, " = ?");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup_pre_parent;
   }
 
   if ((rc = c_orm_string_builder_get(sb, &sql)) != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup_pre_parent;
   }
 
   rc = c_orm_prepare_cached(db, sql, &query);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    query = NULL;
+    goto cleanup_pre_parent;
   }
   c_orm_string_builder_free(sb);
+  sb = NULL;
 
   rc = db->vtable->bind_int32(query, 1, id_val);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_find_with_relation_int32: exit");
-    return rc;
+    goto cleanup_pre_parent;
   }
 
   rc = db->vtable->step(query, &has_row);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_find_with_relation_int32: exit");
-    return rc;
+    goto cleanup_pre_parent;
   }
 
   if (!has_row) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_find_with_relation_int32: exit");
-    return C_ORM_ERROR_NOT_FOUND;
+    rc = C_ORM_ERROR_NOT_FOUND;
+    goto cleanup_pre_parent;
   }
 
   /* Hydrate parent from columns 0 to num_columns-1 */
   rc = c_orm_hydrate_row_from(db, query, meta, out_struct, 0);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_find_with_relation_int32: exit");
-    return rc;
+    goto cleanup_pre_parent;
   }
 
   {
@@ -1978,12 +1937,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relation_int32(
         ctx->is_loaded = 1; /* It's loaded, and there is none */
       }
     }
-  } else if (rel->type == C_ORM_RELATION_ONE_TO_MANY) {
+  } else {
     int is_inline = api_calc_rel_is_inline(rel);
     struct Generic_Array *arr =
         is_inline ? NULL : (struct Generic_Array *)target_data_ptr;
     size_t count = 0;
-    size_t cap = arr ? arr->capacity : 0;
+    size_t cap = (arr && arr->data) ? arr->capacity : 0;
     void *data = arr ? arr->data : *(void **)target_data_ptr;
 
     do {
@@ -2074,6 +2033,16 @@ find_rel_cleanup: {
   LOG_DEBUG("c_orm_find_with_relation_int32: exit");
   return rc;
 }
+
+cleanup_pre_parent:
+  c_orm_string_builder_free(sb);
+  if (query) {
+    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
+    if (fin_rc != C_ORM_OK)
+      return fin_rc;
+  }
+  LOG_DEBUG("c_orm_find_with_relation_int32: exit");
+  return rc;
 }
 
 /**
@@ -2717,17 +2686,19 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relations_int32(
     return rc;
   }
 
+  for (r = 0; r < meta->num_relations; ++r) {
+    if (api_calc_rel_is_loaded(out_struct, &meta->relations[r])) {
+      unsigned long rbit = (unsigned long)(r < sizeof(unsigned long) * 8U) *
+                           (1UL << (r & (sizeof(unsigned long) * 8U - 1U)));
+      preloaded_mask |= rbit;
+    }
+  }
+
   /* Baseline parent fetch */
   rc = c_orm_find_by_id_int32(db, meta, id_val, out_struct);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_find_with_relations_int32: exit");
     return rc;
-  }
-
-  for (r = 0; r < meta->num_relations; ++r) {
-    if (api_calc_rel_is_loaded(out_struct, &meta->relations[r])) {
-      preloaded_mask |= (1UL << r);
-    }
   }
 
   /* Iterative lazy load to simulate eager mapping recursively */
@@ -2800,7 +2771,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_with_relations_int32(
 
 cleanup_with_rels:
   for (r = 0; r < meta->num_relations; ++r) {
-    if ((preloaded_mask & (1UL << r)) == 0UL) {
+    unsigned long rbit = (unsigned long)(r < sizeof(unsigned long) * 8U) *
+                         (1UL << (r & (sizeof(unsigned long) * 8U - 1U)));
+    if ((preloaded_mask & rbit) == 0UL) {
       api_single_rel_cleanup_free(out_struct, &meta->relations[r]);
     }
   }
@@ -2836,24 +2809,27 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_all_with_relations(
     return rc;
   }
 
-  rc = c_orm_find_all(db, meta, out_array);
-  if (rc != C_ORM_OK) {
-    LOG_DEBUG("c_orm_find_all_with_relations: exit");
-    return rc;
-  }
-
   arr = (struct Generic_Array *)out_array;
   {
+    int had_caller_buf = (arr->data != NULL) ? 1 : 0;
     unsigned long row0_pre_mask = 0UL;
     size_t r;
     char cur_first_rel[64];
 
-    if (arr->length > 0) {
+    if (had_caller_buf * (arr->length > 0)) {
       for (r = 0; r < meta->num_relations; ++r) {
         if (api_calc_rel_is_loaded(arr->data, &meta->relations[r])) {
-          row0_pre_mask |= (1UL << r);
+          unsigned long rbit = (unsigned long)(r < sizeof(unsigned long) * 8U) *
+                               (1UL << (r & (sizeof(unsigned long) * 8U - 1U)));
+          row0_pre_mask |= rbit;
         }
       }
+    }
+
+    rc = c_orm_find_all(db, meta, out_array);
+    if (rc != C_ORM_OK) {
+      LOG_DEBUG("c_orm_find_all_with_relations: exit");
+      return rc;
     }
 
     for (i = 0; i < arr->length; i++) {
@@ -2933,7 +2909,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_all_with_relations(
       void *p_obj = (char *)arr->data + (i * meta->struct_size);
       unsigned long pmask = (i == 0U) ? row0_pre_mask : 0UL;
       for (r = 0; r < meta->num_relations; ++r) {
-        if ((pmask & (1UL << r)) == 0UL) {
+        unsigned long rbit = (unsigned long)(r < sizeof(unsigned long) * 8U) *
+                             (1UL << (r & (sizeof(unsigned long) * 8U - 1U)));
+        if ((pmask & rbit) == 0UL) {
           api_single_rel_cleanup_free(p_obj, &meta->relations[r]);
         }
       }
@@ -3196,11 +3174,12 @@ static c_orm_error_t bind_single_col(c_orm_db_t *db, c_orm_query_t *query,
       col->type == C_ORM_TYPE_VARGRAPHIC ||
       col->type == C_ORM_TYPE_CHAR_FIXED) {
     const char *str_val = *(const char *const *)field_ptr;
+    const char *orig_str_val = str_val;
+    char *new_uuid = NULL;
     char tz_buffer[64];
 
     if (col->is_pk && col->type == C_ORM_TYPE_STRING &&
         (!str_val || str_val[0] == '\0')) {
-      char *new_uuid = NULL;
       if (api_try_alloc_uuid(&new_uuid) == C_ORM_OK) {
         *(char **)(size_t)field_ptr = new_uuid;
         str_val = new_uuid;
@@ -3240,20 +3219,19 @@ static c_orm_error_t bind_single_col(c_orm_db_t *db, c_orm_query_t *query,
       size_t encrypted_size = 0;
       rc = db->encrypt_hook(str_val, strlen(str_val), db->crypto_context,
                             &encrypted_data, &encrypted_size);
-      if (rc != C_ORM_OK) {
-        return rc;
-      }
-      rc = db->vtable->bind_blob(query, (*bind_idx)++, encrypted_data,
-                                 encrypted_size);
-      if (rc != C_ORM_OK) {
+      if (rc == C_ORM_OK) {
+        rc = db->vtable->bind_blob(query, (*bind_idx)++, encrypted_data,
+                                   encrypted_size);
         c_orm_system_free(encrypted_data);
-        return rc;
       }
-      c_orm_system_free(encrypted_data);
-      return C_ORM_OK;
+    } else {
+      rc = db->vtable->bind_string(query, (*bind_idx)++, str_val);
     }
-
-    return db->vtable->bind_string(query, (*bind_idx)++, str_val);
+    if ((rc != C_ORM_OK) * (new_uuid != NULL)) {
+      c_orm_system_free(new_uuid);
+      *(const char **)(size_t)field_ptr = orig_str_val;
+    }
+    return rc;
   }
 
   if (col->type == C_ORM_TYPE_BLOB || col->type == C_ORM_TYPE_VARBINARY ||
@@ -3272,12 +3250,8 @@ static c_orm_error_t bind_single_col(c_orm_db_t *db, c_orm_query_t *query,
       }
       rc = db->vtable->bind_blob(query, (*bind_idx)++, encrypted_data,
                                  encrypted_size);
-      if (rc != C_ORM_OK) {
-        c_orm_system_free(encrypted_data);
-        return rc;
-      }
       c_orm_system_free(encrypted_data);
-      return C_ORM_OK;
+      return rc;
     }
     return db->vtable->bind_blob(query, (*bind_idx)++, blob_val->data,
                                  blob_val->size);
@@ -3378,12 +3352,8 @@ static c_orm_error_t bind_single_col(c_orm_db_t *db, c_orm_query_t *query,
       }
     }
     rc = db->vtable->bind_blob(query, (*bind_idx)++, wkb, size);
-    if (rc != C_ORM_OK) {
-      c_orm_system_free(wkb);
-      return rc;
-    }
     c_orm_system_free(wkb);
-    return C_ORM_OK;
+    return rc;
   }
   default: {
     return C_ORM_ERROR_TYPE_MISMATCH;
@@ -3634,8 +3604,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_batch_ext(
         }
       }
       if (pk_count == 0) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, C_ORM_ERROR_VALIDATION);
+        rc = C_ORM_ERROR_VALIDATION;
+        goto insert_batch_sb_err;
       }
 
       if ((rc = c_orm_string_builder_append(sb, "MERGE INTO ")) != C_ORM_OK ||
@@ -3643,60 +3613,49 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_batch_ext(
               C_ORM_OK ||
           (rc = c_orm_string_builder_append(sb, " AS t USING (VALUES ")) !=
               C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto insert_batch_sb_err;
       }
       for (j = 0; j < actual_chunk; j++) {
         if (j > 0 && (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto insert_batch_sb_err;
         }
         if ((rc = c_orm_string_builder_append(sb, "(")) != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto insert_batch_sb_err;
         }
         for (k = 0; k < meta->num_columns; k++) {
           if (k > 0 &&
               (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rollback_preserve_error(db, rc);
+            goto insert_batch_sb_err;
           }
           if ((rc = c_orm_string_builder_append(sb, "?")) != C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rollback_preserve_error(db, rc);
+            goto insert_batch_sb_err;
           }
         }
         if ((rc = c_orm_string_builder_append(sb, ")")) != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto insert_batch_sb_err;
         }
       }
       if ((rc = c_orm_string_builder_append(sb, ") AS s (")) != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto insert_batch_sb_err;
       }
       for (j = 0; j < meta->num_columns; j++) {
         if (j > 0 && (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto insert_batch_sb_err;
         }
         if ((rc = c_orm_quote_identifier(sb, meta->columns[j].name, '"')) !=
             C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto insert_batch_sb_err;
         }
       }
       if ((rc = c_orm_string_builder_append(sb, ") ON (")) != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto insert_batch_sb_err;
       }
       p_idx = 0;
       for (j = 0; j < meta->num_columns; j++) {
         if (meta->columns[j].is_pk) {
           if (p_idx > 0 &&
               (rc = c_orm_string_builder_append(sb, " AND ")) != C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rollback_preserve_error(db, rc);
+            goto insert_batch_sb_err;
           }
           if ((rc = c_orm_string_builder_append(sb, "t.")) != C_ORM_OK ||
               (rc = c_orm_quote_identifier(sb, meta->columns[j].name, '"')) !=
@@ -3704,29 +3663,25 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_batch_ext(
               (rc = c_orm_string_builder_append(sb, " = s.")) != C_ORM_OK ||
               (rc = c_orm_quote_identifier(sb, meta->columns[j].name, '"')) !=
                   C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rollback_preserve_error(db, rc);
+            goto insert_batch_sb_err;
           }
           p_idx++;
         }
       }
       if ((rc = c_orm_string_builder_append(sb, ")")) != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto insert_batch_sb_err;
       }
       if (conflict_policy == C_ORM_ON_CONFLICT_DO_UPDATE && non_pk_count > 0) {
         if ((rc = c_orm_string_builder_append(
                  sb, " WHEN MATCHED THEN UPDATE SET ")) != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto insert_batch_sb_err;
         }
         p_idx = 0;
         for (j = 0; j < meta->num_columns; j++) {
           if (!meta->columns[j].is_pk) {
             if (p_idx > 0 &&
                 (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-              c_orm_string_builder_free(sb);
-              return rollback_preserve_error(db, rc);
+              goto insert_batch_sb_err;
             }
             if ((rc = c_orm_string_builder_append(sb, "t.")) != C_ORM_OK ||
                 (rc = c_orm_quote_identifier(sb, meta->columns[j].name, '"')) !=
@@ -3734,8 +3689,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_batch_ext(
                 (rc = c_orm_string_builder_append(sb, " = s.")) != C_ORM_OK ||
                 (rc = c_orm_quote_identifier(sb, meta->columns[j].name, '"')) !=
                     C_ORM_OK) {
-              c_orm_string_builder_free(sb);
-              return rollback_preserve_error(db, rc);
+              goto insert_batch_sb_err;
             }
             p_idx++;
           }
@@ -3743,39 +3697,32 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_batch_ext(
       }
       if ((rc = c_orm_string_builder_append(
                sb, " WHEN NOT MATCHED THEN INSERT (")) != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto insert_batch_sb_err;
       }
       for (j = 0; j < meta->num_columns; j++) {
         if (j > 0 && (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto insert_batch_sb_err;
         }
         if ((rc = c_orm_quote_identifier(sb, meta->columns[j].name, '"')) !=
             C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto insert_batch_sb_err;
         }
       }
       if ((rc = c_orm_string_builder_append(sb, ") VALUES (")) != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto insert_batch_sb_err;
       }
       for (j = 0; j < meta->num_columns; j++) {
         if (j > 0 && (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto insert_batch_sb_err;
         }
         if ((rc = c_orm_string_builder_append(sb, "s.")) != C_ORM_OK ||
             (rc = c_orm_quote_identifier(sb, meta->columns[j].name, '"')) !=
                 C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto insert_batch_sb_err;
         }
       }
       if ((rc = c_orm_string_builder_append(sb, ")")) != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto insert_batch_sb_err;
       }
     } else {
       int is_mysql = (db->driver_name && strcmp(db->driver_name, "mysql") == 0);
@@ -3787,78 +3734,66 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_batch_ext(
                   ? "INSERT IGNORE INTO "
                   : "INSERT INTO ");
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto insert_batch_sb_err;
       }
       rc = c_orm_append_dialect_table(sb, db, meta->name);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto insert_batch_sb_err;
       }
       rc = c_orm_string_builder_append(sb, " (");
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto insert_batch_sb_err;
       }
       for (j = 0; j < meta->num_columns; j++) {
         if (j > 0) {
           rc = c_orm_string_builder_append(sb, ", ");
           if (rc != C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rollback_preserve_error(db, rc);
+            goto insert_batch_sb_err;
           }
         }
         rc = c_orm_append_dialect_col(sb, db, meta->columns[j].name);
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto insert_batch_sb_err;
         }
       }
       rc = c_orm_string_builder_append(sb, ") VALUES ");
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto insert_batch_sb_err;
       }
 
       for (j = 0; j < actual_chunk; j++) {
         if (j > 0) {
           rc = c_orm_string_builder_append(sb, ", ");
           if (rc != C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rollback_preserve_error(db, rc);
+            goto insert_batch_sb_err;
           }
         }
         rc = c_orm_string_builder_append(sb, "(");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto insert_batch_sb_err;
         }
         for (k = 0; k < meta->num_columns; k++) {
           if (k > 0) {
             rc = c_orm_string_builder_append(sb, ", ");
             if (rc != C_ORM_OK) {
-              c_orm_string_builder_free(sb);
-              return rollback_preserve_error(db, rc);
+              goto insert_batch_sb_err;
             }
           }
           rc = c_orm_append_placeholder(sb, is_pg, ph_idx++);
           if (rc != C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rollback_preserve_error(db, rc);
+            goto insert_batch_sb_err;
           }
         }
         rc = c_orm_string_builder_append(sb, ")");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto insert_batch_sb_err;
         }
       }
 
       if (conflict_policy == C_ORM_ON_CONFLICT_DO_NOTHING && !is_mysql) {
         rc = c_orm_string_builder_append(sb, " ON CONFLICT DO NOTHING");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto insert_batch_sb_err;
         }
       } else if (conflict_policy == C_ORM_ON_CONFLICT_DO_UPDATE) {
         size_t p_idx = 0;
@@ -3866,15 +3801,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_batch_ext(
         if (is_mysql) {
           if ((rc = c_orm_string_builder_append(
                    sb, " ON DUPLICATE KEY UPDATE ")) != C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rollback_preserve_error(db, rc);
+            goto insert_batch_sb_err;
           }
           for (j = 0; j < meta->num_columns; j++) {
             if (!meta->columns[j].is_pk) {
               if (p_idx > 0 &&
                   (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-                c_orm_string_builder_free(sb);
-                return rollback_preserve_error(db, rc);
+                goto insert_batch_sb_err;
               }
               if ((rc = c_orm_string_builder_append(
                        sb, meta->columns[j].name)) != C_ORM_OK ||
@@ -3883,8 +3816,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_batch_ext(
                   (rc = c_orm_string_builder_append(
                        sb, meta->columns[j].name)) != C_ORM_OK ||
                   (rc = c_orm_string_builder_append(sb, ")")) != C_ORM_OK) {
-                c_orm_string_builder_free(sb);
-                return rollback_preserve_error(db, rc);
+                goto insert_batch_sb_err;
               }
               p_idx++;
             }
@@ -3892,20 +3824,17 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_batch_ext(
         } else {
           if ((rc = c_orm_string_builder_append(sb, " ON CONFLICT (")) !=
               C_ORM_OK) {
-            c_orm_string_builder_free(sb);
-            return rollback_preserve_error(db, rc);
+            goto insert_batch_sb_err;
           }
           for (j = 0; j < meta->num_columns; j++) {
             if (meta->columns[j].is_pk) {
               if (p_idx > 0 &&
                   (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-                c_orm_string_builder_free(sb);
-                return rollback_preserve_error(db, rc);
+                goto insert_batch_sb_err;
               }
               if ((rc = c_orm_string_builder_append(
                        sb, meta->columns[j].name)) != C_ORM_OK) {
-                c_orm_string_builder_free(sb);
-                return rollback_preserve_error(db, rc);
+                goto insert_batch_sb_err;
               }
               p_idx++;
             } else {
@@ -3915,22 +3844,19 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_batch_ext(
           if (non_pk == 0) {
             rc = c_orm_string_builder_append(sb, ") DO NOTHING");
             if (rc != C_ORM_OK) {
-              c_orm_string_builder_free(sb);
-              return rollback_preserve_error(db, rc);
+              goto insert_batch_sb_err;
             }
           } else {
             if ((rc = c_orm_string_builder_append(sb, ") DO UPDATE SET ")) !=
                 C_ORM_OK) {
-              c_orm_string_builder_free(sb);
-              return rollback_preserve_error(db, rc);
+              goto insert_batch_sb_err;
             }
             p_idx = 0;
             for (j = 0; j < meta->num_columns; j++) {
               if (!meta->columns[j].is_pk) {
                 if (p_idx > 0 &&
                     (rc = c_orm_string_builder_append(sb, ", ")) != C_ORM_OK) {
-                  c_orm_string_builder_free(sb);
-                  return rollback_preserve_error(db, rc);
+                  goto insert_batch_sb_err;
                 }
                 if ((rc = c_orm_string_builder_append(
                          sb, meta->columns[j].name)) != C_ORM_OK ||
@@ -3938,8 +3864,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_batch_ext(
                         C_ORM_OK ||
                     (rc = c_orm_string_builder_append(
                          sb, meta->columns[j].name)) != C_ORM_OK) {
-                  c_orm_string_builder_free(sb);
-                  return rollback_preserve_error(db, rc);
+                  goto insert_batch_sb_err;
                 }
                 p_idx++;
               }
@@ -3950,15 +3875,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_batch_ext(
     }
 
     if ((rc = c_orm_string_builder_get(sb, &sql_str)) != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto insert_batch_sb_err;
     }
 
     rc = db->vtable->prepare(db, sql_str, &query);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
       LOG_DEBUG("c_orm_insert_batch_ext: exit");
-      return rollback_preserve_error(db, rc);
+      goto insert_batch_sb_err;
     }
     c_orm_string_builder_free(sb);
 
@@ -4028,6 +3951,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_batch_ext(
     }
     continue;
 
+  insert_batch_sb_err:
+    c_orm_string_builder_free(sb);
+    return rollback_preserve_error(db, rc);
+
   insert_batch_err: {
     fin_rc = db->vtable->finalize(query);
     if (fin_rc != C_ORM_OK) {
@@ -4088,12 +4015,24 @@ C_ORM_EXPORT c_orm_error_t c_orm_upsert_batch(c_orm_db_t *db,
   }
   if (db->driver_name && strcmp(db->driver_name, "memory") == 0) {
     size_t idx;
+    c_orm_error_t rc;
+    if (num_items == 0) {
+      return C_ORM_OK;
+    }
+    rc = c_orm_transaction_begin(db);
+    if (rc != C_ORM_OK) {
+      return rc;
+    }
     for (idx = 0; idx < num_items; ++idx) {
-      c_orm_error_t urc = c_orm_upsert(
-          db, meta, (const char *)in_array + (idx * meta->struct_size));
-      if (urc != C_ORM_OK) {
-        return urc;
+      rc = c_orm_upsert(db, meta,
+                        (const char *)in_array + (idx * meta->struct_size));
+      if (rc != C_ORM_OK) {
+        return rollback_preserve_error(db, rc);
       }
+    }
+    rc = c_orm_transaction_commit(db);
+    if (rc != C_ORM_OK) {
+      return rollback_preserve_error(db, rc);
     }
     return C_ORM_OK;
   }
@@ -4102,17 +4041,23 @@ C_ORM_EXPORT c_orm_error_t c_orm_upsert_batch(c_orm_db_t *db,
 }
 
 /**
- * @brief Branch-free upsert builder dialect/flag setter for non-NULL `ib`.
+ * @brief Branch-free upsert builder dialect/flag configuration and compilation
+ * for non-NULL `ib`.
  * @param ib Initialized insert builder.
  * @param dialect Target SQL dialect.
+ * @param out_sql Output pointer receiving compiled SQL string.
  * @return C_ORM_OK on success, or builder error code.
  */
-static c_orm_error_t api_setup_upsert_ib(c_orm_insert_builder_t *ib,
-                                         c_orm_dialect_t dialect) {
+static c_orm_error_t api_setup_and_compile_upsert_ib(c_orm_insert_builder_t *ib,
+                                                     c_orm_dialect_t dialect,
+                                                     char **out_sql) {
   c_orm_error_t rc1 = c_orm_insert_builder_set_dialect_kind(ib, dialect);
   c_orm_error_t rc2 = c_orm_insert_builder_set_upsert(ib, 1);
-  return (c_orm_error_t)((rc1 != C_ORM_OK) * (int)rc1 +
-                         (rc1 == C_ORM_OK) * (int)rc2);
+  c_orm_error_t rc3 = c_orm_insert_builder_compile(ib, out_sql);
+  c_orm_error_t s_rc = (c_orm_error_t)((rc1 != C_ORM_OK) * (int)rc1 +
+                                       (rc1 == C_ORM_OK) * (int)rc2);
+  return (c_orm_error_t)((s_rc != C_ORM_OK) * (int)s_rc +
+                         (s_rc == C_ORM_OK) * (int)rc3);
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_upsert(c_orm_db_t *db,
@@ -4157,6 +4102,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_upsert(c_orm_db_t *db,
     }
   }
 
+  db->active_hook_meta = meta;
   if (meta->hooks[C_ORM_HOOK_BEFORE_SAVE]) {
     rc = meta->hooks[C_ORM_HOOK_BEFORE_SAVE]((void *)(size_t)in_struct, db);
     if (rc != C_ORM_OK) {
@@ -4168,43 +4114,35 @@ C_ORM_EXPORT c_orm_error_t c_orm_upsert(c_orm_db_t *db,
   if (rc != C_ORM_OK) {
     return rc;
   }
-  rc = api_setup_upsert_ib(ib, dialect);
-  rc = c_orm_insert_builder_compile(ib, &sql);
+  rc = api_setup_and_compile_upsert_ib(ib, dialect, &sql);
+  c_orm_insert_builder_free(ib);
+  ib = NULL;
   if (rc != C_ORM_OK) {
-    c_orm_insert_builder_free(ib);
     return rc;
   }
-  c_orm_insert_builder_free(ib);
 
   rc = c_orm_prepare_cached(db, sql, &query);
+  c_orm_system_free(sql);
+  sql = NULL;
   if (rc != C_ORM_OK) {
-    c_orm_system_free(sql);
     return rc;
   }
-  c_orm_system_free(sql);
 
   rc = bind_row(db, query, meta, in_struct, 0, &bind_idx);
   if (rc != C_ORM_OK) {
-    fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK) {
-      return fin_rc;
-    }
-    return rc;
+    goto upsert_cleanup_query;
   }
 
   rc = db->vtable->step(query, &has_row);
   if (rc != C_ORM_OK) {
-    fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK) {
-      return fin_rc;
-    }
-    return rc;
+    goto upsert_cleanup_query;
   }
   fin_rc = c_orm_finalize_cached(db, query);
   if (fin_rc != C_ORM_OK) {
     return fin_rc;
   }
 
+  db->active_hook_meta = meta;
   if (meta->hooks[C_ORM_HOOK_AFTER_SAVE]) {
     rc = meta->hooks[C_ORM_HOOK_AFTER_SAVE]((void *)(size_t)in_struct, db);
     if (rc != C_ORM_OK) {
@@ -4213,6 +4151,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_upsert(c_orm_db_t *db,
   }
 
   return C_ORM_OK;
+
+upsert_cleanup_query:
+  fin_rc = c_orm_finalize_cached(db, query);
+  if (fin_rc != C_ORM_OK) {
+    return fin_rc;
+  }
+  return rc;
 }
 
 /**
@@ -4544,8 +4489,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert(c_orm_db_t *db,
                sb_ft, " FROM FINAL TABLE (INSERT INTO ")) != C_ORM_OK ||
           (rc = c_orm_quote_qualified_identifier(sb_ft, meta->name, '"')) !=
               C_ORM_OK) {
-        c_orm_string_builder_free(sb_ft);
-        return rc;
+        goto insert_ft_sb_err;
       }
       for (i = 0; i < meta->num_columns; ++i) {
         if (!meta->columns[i].is_pk) {
@@ -4555,87 +4499,67 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert(c_orm_db_t *db,
       if (non_pk == 0) {
         rc = c_orm_string_builder_append(sb_ft, " DEFAULT VALUES)");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb_ft);
-          return rc;
+          goto insert_ft_sb_err;
         }
       } else {
         if ((rc = c_orm_string_builder_append(sb_ft, " (")) != C_ORM_OK) {
-          c_orm_string_builder_free(sb_ft);
-          return rc;
+          goto insert_ft_sb_err;
         }
         for (i = 0; i < meta->num_columns; ++i) {
           if (!meta->columns[i].is_pk) {
             if (k > 0 &&
                 (rc = c_orm_string_builder_append(sb_ft, ", ")) != C_ORM_OK) {
-              c_orm_string_builder_free(sb_ft);
-              return rc;
+              goto insert_ft_sb_err;
             }
             rc = c_orm_quote_identifier(sb_ft, meta->columns[i].name, '"');
             if (rc != C_ORM_OK) {
-              c_orm_string_builder_free(sb_ft);
-              return rc;
+              goto insert_ft_sb_err;
             }
             k++;
           }
         }
         if ((rc = c_orm_string_builder_append(sb_ft, ") VALUES (")) !=
             C_ORM_OK) {
-          c_orm_string_builder_free(sb_ft);
-          return rc;
+          goto insert_ft_sb_err;
         }
         for (k = 0; k < non_pk; ++k) {
           if (k > 0 &&
               (rc = c_orm_string_builder_append(sb_ft, ", ")) != C_ORM_OK) {
-            c_orm_string_builder_free(sb_ft);
-            return rc;
+            goto insert_ft_sb_err;
           }
           rc = c_orm_string_builder_append(sb_ft, "?");
           if (rc != C_ORM_OK) {
-            c_orm_string_builder_free(sb_ft);
-            return rc;
+            goto insert_ft_sb_err;
           }
         }
         if ((rc = c_orm_string_builder_append(sb_ft, "))")) != C_ORM_OK) {
-          c_orm_string_builder_free(sb_ft);
-          return rc;
+          goto insert_ft_sb_err;
         }
       }
       rc = c_orm_string_builder_get(sb_ft, &ft_sql);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb_ft);
-        return rc;
+        goto insert_ft_sb_err;
       }
       rc = c_orm_prepare_cached(db, ft_sql, &query);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb_ft);
-        return rc;
+        goto insert_ft_sb_err;
       }
       c_orm_string_builder_free(sb_ft);
+      sb_ft = NULL;
       rc = bind_row(db, query, meta, in_struct, 1, &bind_idx);
       if (rc != C_ORM_OK) {
-        fin_rc = c_orm_finalize_cached(db, query);
-        if (fin_rc != C_ORM_OK) {
-          return fin_rc;
-        }
-        return rc;
+        goto insert_ft_q_err;
       }
       rc = db->vtable->step(query, &has_row);
       if (rc != C_ORM_OK) {
-        fin_rc = c_orm_finalize_cached(db, query);
-        if (fin_rc != C_ORM_OK) {
-          return fin_rc;
-        }
-        return rc;
+        goto insert_ft_q_err;
       }
       if (has_row && db->vtable->get_int64) {
         c_orm_error_t grc = db->vtable->get_int64(query, 0, &gen_id);
         if (grc != C_ORM_OK) {
           if (grc == C_ORM_ERROR_MEMORY) {
-            fin_rc = c_orm_finalize_cached(db, query);
-            if (fin_rc != C_ORM_OK) {
-              return fin_rc;
-            }
-            return grc;
+            rc = grc;
+            goto insert_ft_q_err;
           }
         } else if (gen_id > 0) {
           void *pk_dst =
@@ -4667,6 +4591,18 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert(c_orm_db_t *db,
           }
         }
       }
+      goto insert_after_exec;
+
+    insert_ft_q_err:
+      fin_rc = c_orm_finalize_cached(db, query);
+      if (fin_rc != C_ORM_OK) {
+        return fin_rc;
+      }
+      return rc;
+
+    insert_ft_sb_err:
+      c_orm_string_builder_free(sb_ft);
+      return rc;
     } else {
       rc = c_orm_prepare_cached(db, meta->query_insert, &query);
       if (rc != C_ORM_OK) {
@@ -4676,26 +4612,29 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert(c_orm_db_t *db,
 
       rc = bind_row(db, query, meta, in_struct, 0, &bind_idx); /* Bind all */
       if (rc != C_ORM_OK) {
-        c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-        if (fin_rc != C_ORM_OK)
-          return fin_rc;
-        LOG_DEBUG("c_orm_insert: exit");
-        return rc;
+        goto insert_q_err;
       }
 
       rc = db->vtable->step(query, &has_row);
       if (rc != C_ORM_OK) {
-        c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-        if (fin_rc != C_ORM_OK)
-          return fin_rc;
-        return rc;
+        goto insert_q_err;
       }
       rc = c_orm_finalize_cached(db, query);
       if (rc != C_ORM_OK) {
         LOG_DEBUG("c_orm_insert: exit");
         return rc;
       }
+      goto insert_after_exec;
+
+    insert_q_err: {
+      c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
+      if (fin_rc != C_ORM_OK)
+        return fin_rc;
+      LOG_DEBUG("c_orm_insert: exit");
+      return rc;
     }
+    }
+  insert_after_exec:;
   }
 
   /* HAS_ONE / ONE_TO_ONE: Insert parent, get its PK, assign to child's FK,
@@ -4881,11 +4820,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_update(c_orm_db_t *db,
   /* We bind all fields, then the PK at the end. */
   rc = bind_row(db, query, meta, in_struct, 0, &bind_idx);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_update: exit");
-    return rc;
+    goto update_q_err;
   }
 
   bind_idx = (int)(meta->num_columns + 1);
@@ -4899,11 +4834,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_update(c_orm_db_t *db,
         pk_val = *(const int32_t *)field_ptr;
         rc = db->vtable->bind_int32(query, bind_idx, pk_val);
         if (rc != C_ORM_OK) {
-          c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-          if (fin_rc != C_ORM_OK)
-            return fin_rc;
-          LOG_DEBUG("c_orm_update: exit");
-          return rc;
+          goto update_q_err;
         }
         break;
       }
@@ -4911,11 +4842,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_update(c_orm_db_t *db,
         const char *pk_str = *(const char *const *)field_ptr;
         rc = db->vtable->bind_string(query, bind_idx, pk_str);
         if (rc != C_ORM_OK) {
-          c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-          if (fin_rc != C_ORM_OK)
-            return fin_rc;
-          LOG_DEBUG("c_orm_update: exit");
-          return rc;
+          goto update_q_err;
         }
         break;
       }
@@ -4923,11 +4850,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_update(c_orm_db_t *db,
         int64_t pk_64 = *(const int64_t *)field_ptr;
         rc = db->vtable->bind_int64(query, bind_idx, pk_64);
         if (rc != C_ORM_OK) {
-          c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-          if (fin_rc != C_ORM_OK)
-            return fin_rc;
-          LOG_DEBUG("c_orm_update: exit");
-          return rc;
+          goto update_q_err;
         }
         break;
       }
@@ -4939,10 +4862,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_update(c_orm_db_t *db,
   }
   rc = db->vtable->step(query, &has_row);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    return rc;
+    goto update_q_err;
   }
   rc = c_orm_finalize_cached(db, query);
   if (rc != C_ORM_OK) {
@@ -4967,6 +4887,14 @@ C_ORM_EXPORT c_orm_error_t c_orm_update(c_orm_db_t *db,
 
   LOG_DEBUG("c_orm_update: exit");
   return C_ORM_OK;
+
+update_q_err: {
+  c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
+  if (fin_rc != C_ORM_OK)
+    return fin_rc;
+  LOG_DEBUG("c_orm_update: exit");
+  return rc;
+}
 }
 
 /**
@@ -5239,37 +5167,30 @@ C_ORM_EXPORT c_orm_error_t c_orm_update_optimistic(
   rc = c_orm_format_optimistic_check(db, meta->name, pk_col->name,
                                      ver_col->name, check_sql, check_cap);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(check_sql);
-    return rc;
+    goto opt_cleanup;
   }
 
   rc = c_orm_prepare_cached(db, check_sql, &query);
+  c_orm_system_free(check_sql);
+  check_sql = NULL;
   if (rc != C_ORM_OK) {
-    c_orm_system_free(check_sql);
+    query = NULL;
     return rc;
   }
-  c_orm_system_free(check_sql);
 
   rc = bind_optimistic_where(db, query, pk_col, in_struct, 1, is_ver_i64,
                              expected_ver);
   if (rc != C_ORM_OK) {
-    fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK) {
-      return fin_rc;
-    }
-    return rc;
+    goto opt_cleanup_query;
   }
 
   rc = db->vtable->step(query, &has_row);
   if (rc != C_ORM_OK) {
-    fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK) {
-      return fin_rc;
-    }
-    return rc;
+    goto opt_cleanup_query;
   }
 
   rc = c_orm_finalize_cached(db, query);
+  query = NULL;
   if (rc != C_ORM_OK) {
     return rc;
   }
@@ -5339,54 +5260,41 @@ C_ORM_EXPORT c_orm_error_t c_orm_update_optimistic(
               strlen(ver_col->name) + 80;
     rc = c_orm_system_malloc(upd_cap, (void **)&upd_sql);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(set_buf);
-      return rc;
+      goto opt_cleanup;
     }
 
     rc = c_orm_format_optimistic_update(db, meta->name, set_buf, pk_col->name,
                                         ver_col->name, next_ph, upd_sql,
                                         upd_cap);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(set_buf);
-      c_orm_system_free(upd_sql);
-      return rc;
+      goto opt_cleanup;
     }
   }
   c_orm_system_free(set_buf);
+  set_buf = NULL;
 
   rc = c_orm_prepare_cached(db, upd_sql, &query);
+  c_orm_system_free(upd_sql);
+  upd_sql = NULL;
   if (rc != C_ORM_OK) {
-    c_orm_system_free(upd_sql);
+    query = NULL;
     return rc;
   }
-  c_orm_system_free(upd_sql);
 
   rc = bind_row(db, query, meta, in_struct, 1, &bind_idx);
   if (rc != C_ORM_OK) {
-    fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK) {
-      return fin_rc;
-    }
-    return rc;
+    goto opt_cleanup_query;
   }
 
   rc = bind_optimistic_where(db, query, pk_col, in_struct, bind_idx, is_ver_i64,
                              expected_ver);
   if (rc != C_ORM_OK) {
-    fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK) {
-      return fin_rc;
-    }
-    return rc;
+    goto opt_cleanup_query;
   }
 
   rc = db->vtable->step(query, &has_row);
   if (rc != C_ORM_OK) {
-    fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK) {
-      return fin_rc;
-    }
-    return rc;
+    goto opt_cleanup_query;
   }
 
   rc = c_orm_finalize_cached(db, query);
@@ -5409,6 +5317,17 @@ C_ORM_EXPORT c_orm_error_t c_orm_update_optimistic(
 
   LOG_DEBUG("c_orm_update_optimistic: exit");
   return C_ORM_OK;
+
+opt_cleanup_query:
+  fin_rc = c_orm_finalize_cached(db, query);
+  if (fin_rc != C_ORM_OK) {
+    return fin_rc;
+  }
+opt_cleanup:
+  c_orm_system_free(check_sql);
+  c_orm_system_free(set_buf);
+  c_orm_system_free(upd_sql);
+  return rc;
 }
 
 /**
@@ -5598,36 +5517,30 @@ C_ORM_EXPORT c_orm_error_t c_orm_delete_batch(c_orm_db_t *db,
 
     rc = c_orm_string_builder_append(sb, "DELETE FROM ");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto delete_batch_sb_err;
     }
     rc = c_orm_append_dialect_table(sb, db, meta->name);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto delete_batch_sb_err;
     }
     rc = c_orm_string_builder_append(sb, " WHERE ");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto delete_batch_sb_err;
     }
     rc = c_orm_append_dialect_col(sb, db, pk_col->name);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto delete_batch_sb_err;
     }
     rc = c_orm_string_builder_append(sb, " IN (");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto delete_batch_sb_err;
     }
 
     for (j = 0; j < actual_chunk; j++) {
       if (j > 0) {
         rc = c_orm_string_builder_append(sb, ", ");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto delete_batch_sb_err;
         }
       }
       rc = c_orm_append_placeholder(
@@ -5635,26 +5548,22 @@ C_ORM_EXPORT c_orm_error_t c_orm_delete_batch(c_orm_db_t *db,
           (db->driver_name && strcmp(db->driver_name, "postgres") == 0) ? 1 : 0,
           j + 1U);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto delete_batch_sb_err;
       }
     }
     rc = c_orm_string_builder_append(sb, ")");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto delete_batch_sb_err;
     }
 
     if ((rc = c_orm_string_builder_get(sb, &sql_str)) != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto delete_batch_sb_err;
     }
 
     rc = db->vtable->prepare(db, sql_str, &query);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
       LOG_DEBUG("c_orm_delete_batch: exit");
-      return rollback_preserve_error(db, rc);
+      goto delete_batch_sb_err;
     }
     c_orm_string_builder_free(sb);
 
@@ -5701,6 +5610,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_delete_batch(c_orm_db_t *db,
       }
     }
     continue;
+
+  delete_batch_sb_err:
+    c_orm_string_builder_free(sb);
+    return rollback_preserve_error(db, rc);
 
   delete_batch_err: {
     fin_rc = db->vtable->finalize(query);
@@ -5815,18 +5728,15 @@ C_ORM_EXPORT c_orm_error_t c_orm_update_batch(c_orm_db_t *db,
 
     rc = c_orm_string_builder_append(sb, "UPDATE ");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto update_batch_sb_err;
     }
     rc = c_orm_append_dialect_table(sb, db, meta->name);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto update_batch_sb_err;
     }
     rc = c_orm_string_builder_append(sb, " SET ");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto update_batch_sb_err;
     }
 
     for (k = 0; k < meta->num_columns; k++) {
@@ -5836,64 +5746,54 @@ C_ORM_EXPORT c_orm_error_t c_orm_update_batch(c_orm_db_t *db,
       if (!first_col) {
         rc = c_orm_string_builder_append(sb, ", ");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto update_batch_sb_err;
         }
       }
       first_col = 0;
 
       rc = c_orm_append_dialect_col(sb, db, meta->columns[k].name);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto update_batch_sb_err;
       }
       rc = c_orm_string_builder_append(sb, " = CASE ");
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto update_batch_sb_err;
       }
       rc = c_orm_append_dialect_col(sb, db, pk_col->name);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto update_batch_sb_err;
       }
 
       for (j = 0; j < actual_chunk; j++) {
         rc = c_orm_append_dialect_when_then(sb, db, &ph_idx);
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto update_batch_sb_err;
         }
       }
       rc = c_orm_string_builder_append(sb, " END");
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto update_batch_sb_err;
       }
     }
 
     rc = c_orm_string_builder_append(sb, " WHERE ");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto update_batch_sb_err;
     }
     rc = c_orm_append_dialect_col(sb, db, pk_col->name);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto update_batch_sb_err;
     }
     rc = c_orm_string_builder_append(sb, " IN (");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto update_batch_sb_err;
     }
 
     for (j = 0; j < actual_chunk; j++) {
       if (j > 0) {
         rc = c_orm_string_builder_append(sb, ", ");
         if (rc != C_ORM_OK) {
-          c_orm_string_builder_free(sb);
-          return rollback_preserve_error(db, rc);
+          goto update_batch_sb_err;
         }
       }
       rc = c_orm_append_placeholder(
@@ -5901,26 +5801,22 @@ C_ORM_EXPORT c_orm_error_t c_orm_update_batch(c_orm_db_t *db,
           (db->driver_name && strcmp(db->driver_name, "postgres") == 0) ? 1 : 0,
           ph_idx++);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rollback_preserve_error(db, rc);
+        goto update_batch_sb_err;
       }
     }
     rc = c_orm_string_builder_append(sb, ")");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto update_batch_sb_err;
     }
 
     if ((rc = c_orm_string_builder_get(sb, &sql_str)) != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rollback_preserve_error(db, rc);
+      goto update_batch_sb_err;
     }
 
     rc = db->vtable->prepare(db, sql_str, &query);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
       LOG_DEBUG("c_orm_update_batch: exit");
-      return rollback_preserve_error(db, rc);
+      goto update_batch_sb_err;
     }
     c_orm_string_builder_free(sb);
 
@@ -5995,6 +5891,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_update_batch(c_orm_db_t *db,
       }
     }
     continue;
+
+  update_batch_sb_err:
+    c_orm_string_builder_free(sb);
+    return rollback_preserve_error(db, rc);
 
   update_err: {
     fin_rc = db->vtable->finalize(query);
@@ -6836,70 +6736,62 @@ C_ORM_EXPORT c_orm_error_t c_orm_find_one_by_string(
 
   rc = c_orm_select_where_eq(builder, column_name);
   if (rc != C_ORM_OK) {
-    c_orm_select_builder_free(builder);
-    LOG_DEBUG("c_orm_find_one_by_string: exit");
-    return rc;
+    goto find_str_builder_err;
   }
   rc = c_orm_select_limit(builder, 1);
   if (rc != C_ORM_OK) {
-    c_orm_select_builder_free(builder);
-    LOG_DEBUG("c_orm_find_one_by_string: exit");
-    return rc;
+    goto find_str_builder_err;
   }
 
   rc = c_orm_select_builder_compile(builder, &sql);
   if (rc != C_ORM_OK) {
-    c_orm_select_builder_free(builder);
-    LOG_DEBUG("c_orm_find_one_by_string: exit");
-    return rc;
+    goto find_str_builder_err;
   }
   c_orm_select_builder_free(builder);
 
   rc = c_orm_prepare_cached(db, sql, &query);
+  c_orm_system_free(sql);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(sql);
     LOG_DEBUG("c_orm_find_one_by_string: exit");
     return rc;
   }
-  c_orm_system_free(sql);
 
   rc = db->vtable->bind_string(query, 1, value);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_find_one_by_string: exit");
-    return rc;
+    goto find_str_query_err;
   }
 
   rc = db->vtable->step(query, &has_row);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_find_one_by_string: exit");
-    return rc;
+    goto find_str_query_err;
   }
 
   if (!has_row) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_find_one_by_string: exit");
-    return C_ORM_ERROR_NOT_FOUND;
+    rc = C_ORM_ERROR_NOT_FOUND;
+    goto find_str_query_err;
   }
 
   rc = c_orm_hydrate_row(db, query, meta, out_struct);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    return rc;
+    goto find_str_query_err;
   }
   rc = c_orm_finalize_cached(db, query);
   if (rc != C_ORM_OK) {
     api_row_cleanup_free(meta, out_struct);
   }
+  LOG_DEBUG("c_orm_find_one_by_string: exit");
+  return rc;
+
+find_str_query_err: {
+  c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
+  if (fin_rc != C_ORM_OK)
+    return fin_rc;
+  LOG_DEBUG("c_orm_find_one_by_string: exit");
+  return rc;
+}
+
+find_str_builder_err:
+  c_orm_select_builder_free(builder);
   LOG_DEBUG("c_orm_find_one_by_string: exit");
   return rc;
 }
@@ -7156,7 +7048,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_build_relation_meta(
   }
 
   relations = NULL;
-  rc = c_orm_system_malloc(total_fks * sizeof(c_orm_relation_meta_t),
+  rc = c_orm_system_calloc(total_fks, sizeof(c_orm_relation_meta_t),
                            (void **)&relations);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_build_relation_meta: OOM");
@@ -7235,15 +7127,15 @@ c_orm_hydrate_abstract_row(c_orm_db_t *db, c_orm_query_t *query,
   int col_count = 0;
   int col_idx;
 
+  out_row->kvs = NULL;
+  out_row->count = 0;
+  out_row->capacity = 0;
   if (db->vtable->get_column_count) {
     rc = db->vtable->get_column_count(query, &col_count);
     if (rc != C_ORM_OK) {
       return rc;
     }
   }
-  out_row->kvs = NULL;
-  out_row->count = 0;
-  out_row->capacity = 0;
 
   for (col_idx = 0; col_idx < col_count; ++col_idx) {
     const char *col_name = NULL;
@@ -7253,8 +7145,7 @@ c_orm_hydrate_abstract_row(c_orm_db_t *db, c_orm_query_t *query,
     if (db->vtable->get_column_name) {
       rc = db->vtable->get_column_name(query, col_idx, &col_name);
       if (rc != C_ORM_OK) {
-        cdd_c_abstract_struct_free(out_row);
-        return rc;
+        goto cleanup;
       }
     }
     if (!col_name) {
@@ -7263,8 +7154,7 @@ c_orm_hydrate_abstract_row(c_orm_db_t *db, c_orm_query_t *query,
 
     rc = db->vtable->is_null(query, col_idx, &is_null);
     if (rc != C_ORM_OK) {
-      cdd_c_abstract_struct_free(out_row);
-      return rc;
+      goto cleanup;
     }
 
     if (is_null) {
@@ -7277,21 +7167,21 @@ c_orm_hydrate_abstract_row(c_orm_db_t *db, c_orm_query_t *query,
       if (grc_i != C_ORM_OK) {
         c_orm_error_t grc_d;
         if (grc_i == C_ORM_ERROR_MEMORY) {
-          cdd_c_abstract_struct_free(out_row);
-          return grc_i;
+          rc = grc_i;
+          goto cleanup;
         }
         grc_d = db->vtable->get_double(query, col_idx, &dv);
         if (grc_d != C_ORM_OK) {
           c_orm_error_t grc_s;
           if (grc_d == C_ORM_ERROR_MEMORY) {
-            cdd_c_abstract_struct_free(out_row);
-            return grc_d;
+            rc = grc_d;
+            goto cleanup;
           }
           grc_s = db->vtable->get_string(query, col_idx, &sv);
           if (grc_s != C_ORM_OK) {
             if (grc_s == C_ORM_ERROR_MEMORY) {
-              cdd_c_abstract_struct_free(out_row);
-              return grc_s;
+              rc = grc_s;
+              goto cleanup;
             }
             var.type = CDD_C_VARIANT_TYPE_NULL;
           } else if (sv) {
@@ -7312,11 +7202,14 @@ c_orm_hydrate_abstract_row(c_orm_db_t *db, c_orm_query_t *query,
 
     rc = cdd_c_abstract_set(out_row, col_name, &var);
     if (rc != C_ORM_OK) {
-      cdd_c_abstract_struct_free(out_row);
-      return rc;
+      goto cleanup;
     }
   }
   return C_ORM_OK;
+
+cleanup:
+  cdd_c_abstract_struct_free(out_row);
+  return rc;
 }
 
 /**
@@ -8562,6 +8455,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_resolve_n_plus_one(
   const char *sql_str = NULL;
   c_orm_query_t *query = NULL;
   void *child_buf = NULL;
+  unsigned char *pre_loaded = NULL;
 
   LOG_DEBUG("c_orm_resolve_n_plus_one: entry");
   if (!db || !array || !meta) {
@@ -8579,15 +8473,35 @@ C_ORM_EXPORT c_orm_error_t c_orm_resolve_n_plus_one(
     return C_ORM_ERROR_UNKNOWN;
   }
 
+  rc = c_orm_system_calloc(parent_arr->length, sizeof(unsigned char),
+                           (void **)&pre_loaded);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
+  for (i = 0; i < parent_arr->length; ++i) {
+    const void *p_obj =
+        (const char *)parent_arr->data + (i * meta->struct_size);
+    pre_loaded[i] = (unsigned char)api_calc_rel_is_loaded(p_obj, rel);
+  }
+
   if (rel->type != C_ORM_RELATION_ONE_TO_ONE &&
       rel->type != C_ORM_RELATION_ONE_TO_MANY) {
     for (i = 0; i < parent_arr->length; ++i) {
       void *p_obj = (char *)parent_arr->data + (i * meta->struct_size);
       rc = c_orm_load_relation(db, p_obj, meta, target_relation);
       if (rc != C_ORM_OK) {
+        size_t k;
+        for (k = 0; k < i; ++k) {
+          if (!pre_loaded[k]) {
+            api_single_rel_cleanup_free(
+                (char *)parent_arr->data + (k * meta->struct_size), rel);
+          }
+        }
+        c_orm_system_free(pre_loaded);
         return rc;
       }
     }
+    c_orm_system_free(pre_loaded);
     return C_ORM_OK;
   }
 
@@ -8598,12 +8512,14 @@ C_ORM_EXPORT c_orm_error_t c_orm_resolve_n_plus_one(
     }
   }
   if (!parent_key_col || !rel->foreign_key) {
+    c_orm_system_free(pre_loaded);
     return C_ORM_ERROR_UNKNOWN;
   }
 
   is_pg = (db->driver_name && strcmp(db->driver_name, "postgres") == 0) ? 1 : 0;
   rc = c_orm_string_builder_init(&sb);
   if (rc != C_ORM_OK) {
+    c_orm_system_free(pre_loaded);
     return rc;
   }
   {
@@ -8617,8 +8533,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_resolve_n_plus_one(
     for (k = 0; k < 5; ++k) {
       rc = c_orm_string_builder_append(sb, hdr[k]);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto resolve_sb_err;
       }
     }
   }
@@ -8626,33 +8541,29 @@ C_ORM_EXPORT c_orm_error_t c_orm_resolve_n_plus_one(
     if (i > 0) {
       rc = c_orm_string_builder_append(sb, ", ");
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto resolve_sb_err;
       }
     }
     rc = c_orm_append_placeholder(sb, is_pg, i + 1);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto resolve_sb_err;
     }
   }
   rc = c_orm_string_builder_append(sb, ")");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto resolve_sb_err;
   }
   rc = c_orm_string_builder_get(sb, &sql_str);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto resolve_sb_err;
   }
 
   rc = c_orm_prepare_cached(db, sql_str, &query);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto resolve_sb_err;
   }
   c_orm_string_builder_free(sb);
+  sb = NULL;
 
   for (i = 0; i < parent_arr->length; ++i) {
     const void *p_obj =
@@ -8764,6 +8675,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_resolve_n_plus_one(
       lctx->is_loaded = 1;
     }
   }
+  c_orm_system_free(pre_loaded);
+  return rc;
+
+resolve_sb_err:
+  c_orm_string_builder_free(sb);
+  c_orm_system_free(pre_loaded);
   return rc;
 
 resolve_err: {
@@ -8777,29 +8694,32 @@ resolve_err: {
 resolve_cleanup_attached:
   if (any_attached) {
     for (i = 0; i < parent_arr->length; ++i) {
-      void *p_obj = (char *)parent_arr->data + (i * meta->struct_size);
-      void *data_ptr = (char *)p_obj + rel->data_offset;
-      c_orm_lazy_load_context_t *lctx = NULL;
-      int has_lctx = 0;
-      c_orm_error_t lrc = api_rel_lazy_ctx(p_obj, rel, &lctx, &has_lctx);
-      rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
-                           (rc == C_ORM_OK) * (int)lrc);
-      if (rel->type == C_ORM_RELATION_ONE_TO_ONE) {
-        void *ptr = *(void **)data_ptr;
-        if (ptr) {
-          api_row_cleanup_free(rel->target_meta, ptr);
-          c_orm_system_free(ptr);
-          *(void **)data_ptr = NULL;
+      if (!pre_loaded[i]) {
+        void *p_obj = (char *)parent_arr->data + (i * meta->struct_size);
+        void *data_ptr = (char *)p_obj + rel->data_offset;
+        c_orm_lazy_load_context_t *lctx = NULL;
+        int has_lctx = 0;
+        c_orm_error_t lrc = api_rel_lazy_ctx(p_obj, rel, &lctx, &has_lctx);
+        rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                             (rc == C_ORM_OK) * (int)lrc);
+        if (rel->type == C_ORM_RELATION_ONE_TO_ONE) {
+          void *ptr = *(void **)data_ptr;
+          if (ptr) {
+            api_row_cleanup_free(rel->target_meta, ptr);
+            c_orm_system_free(ptr);
+            *(void **)data_ptr = NULL;
+          }
+        } else {
+          struct Generic_Array *carr = (struct Generic_Array *)data_ptr;
+          api_array_cleanup_free(rel->target_meta, carr);
         }
-      } else {
-        struct Generic_Array *carr = (struct Generic_Array *)data_ptr;
-        api_array_cleanup_free(rel->target_meta, carr);
-      }
-      if (has_lctx) {
-        lctx->is_loaded = 0;
+        if (has_lctx) {
+          lctx->is_loaded = 0;
+        }
       }
     }
   }
+  c_orm_system_free(pre_loaded);
   return rc;
 }
 
@@ -9096,19 +9016,14 @@ empty */
     }
     if (!target_pk || !rel->join_table || !rel->join_local_key ||
         !rel->join_foreign_key) {
-      c_orm_query_free(q);
-      {
-        rc = C_ORM_ERROR_UNKNOWN;
-        LOG_DEBUG("c_orm_load_relation_ext: exit");
-        return rc;
-      }
+      rc = C_ORM_ERROR_UNKNOWN;
+      goto cleanup;
     }
 
     rc = C_ORM_SPRINTF(select_str, sizeof(select_str), "%s.*",
                        target_meta->name);
     if (rc != C_ORM_OK) {
-      c_orm_query_free(q);
-      return rc;
+      goto cleanup;
     }
     if (rel->type == C_ORM_RELATION_HAS_MANY_THROUGH) {
       rc = C_ORM_SPRINTF(join_cond, sizeof(join_cond), "%s.%s = %s.%s",
@@ -9120,8 +9035,7 @@ empty */
                          rel->join_foreign_key);
     }
     if (rc != C_ORM_OK) {
-      c_orm_query_free(q);
-      return rc;
+      goto cleanup;
     }
 
     ast_rc = api_fluent_m2m_chain(
@@ -9140,8 +9054,7 @@ empty */
     rc = C_ORM_SPRINTF(soft_delete_cond, sizeof(soft_delete_cond),
                        "%s.deleted_at IS NULL", target_meta->name);
     if (rc != C_ORM_OK) {
-      c_orm_query_free(q);
-      return rc;
+      goto cleanup;
     }
     ast_rc = api_chain_err(ast_rc, api_fluent_and_raw(q, soft_delete_cond));
   }
@@ -9156,8 +9069,7 @@ empty */
       rc = C_ORM_STRNCPY(order_col, sizeof(order_col), rel->order_by,
                          (size_t)(desc_pos - rel->order_by));
       if (rc != C_ORM_OK) {
-        c_orm_query_free(q);
-        return rc;
+        goto cleanup;
       }
       order_col[(size_t)(desc_pos - rel->order_by)] = '\0';
     } else {
@@ -9168,15 +9080,13 @@ empty */
         rc = C_ORM_STRNCPY(order_col, sizeof(order_col), rel->order_by,
                            (size_t)(asc_pos - rel->order_by));
         if (rc != C_ORM_OK) {
-          c_orm_query_free(q);
-          return rc;
+          goto cleanup;
         }
         order_col[(size_t)(asc_pos - rel->order_by)] = '\0';
       } else {
         rc = C_ORM_STRCPY(order_col, sizeof(order_col), rel->order_by);
         if (rc != C_ORM_OK) {
-          c_orm_query_free(q);
-          return rc;
+          goto cleanup;
         }
       }
     }
@@ -9200,19 +9110,18 @@ empty */
     void *old_struct = had_prev_loaded ? *(void **)target_data_ptr : NULL;
     ast_rc = api_chain_err(ast_rc, q->limit(q, 1));
     if (ast_rc != C_ORM_OK) {
-      c_orm_query_free(q);
-      return ast_rc;
+      rc = ast_rc;
+      goto cleanup;
     }
     rc = c_orm_system_calloc(1, target_meta->struct_size, &new_struct);
     if (rc != C_ORM_OK) {
-      c_orm_query_free(q);
       LOG_DEBUG("c_orm_load_relation_ext: OOM");
-      LOG_DEBUG("c_orm_load_relation_ext: exit");
-      return rc;
+      goto cleanup;
     }
 
     rc = c_orm_query_fetch_one(db, q, target_meta, new_struct);
     if (rc != C_ORM_OK) {
+      api_row_cleanup_free(target_meta, new_struct);
       c_orm_system_free(new_struct);
       if (rc == C_ORM_ERROR_NOT_FOUND) {
         if (old_struct) {
@@ -9220,12 +9129,9 @@ empty */
           c_orm_system_free(old_struct);
         }
         *(void **)target_data_ptr = NULL;
-        c_orm_query_free(q);
-        LOG_DEBUG("c_orm_load_relation_ext: exit");
-        return C_ORM_OK;
+        rc = C_ORM_OK;
       }
-      c_orm_query_free(q);
-      return rc;
+      goto cleanup;
     }
     if (old_struct) {
       api_row_cleanup_free(target_meta, old_struct);
@@ -9237,8 +9143,8 @@ empty */
     }
   } else {
     if (ast_rc != C_ORM_OK) {
-      c_orm_query_free(q);
-      return ast_rc;
+      rc = ast_rc;
+      goto cleanup;
     }
     if (limit > 0 || offset > 0) {
       struct Generic_Array *arr = (struct Generic_Array *)target_data_ptr;
@@ -9252,16 +9158,18 @@ empty */
 
     rc = c_orm_query_fetch_all(db, q, target_meta, target_data_ptr);
     if (rc != C_ORM_OK) {
-      c_orm_query_free(q);
-      return rc;
+      goto cleanup;
     }
     if (ctx) {
       ctx->is_loaded = 1;
     }
   }
+  rc = C_ORM_OK;
+
+cleanup:
   c_orm_query_free(q);
   LOG_DEBUG("c_orm_load_relation_ext: exit");
-  return C_ORM_OK;
+  return rc;
 }
 
 /**
@@ -9764,6 +9672,7 @@ static c_orm_error_t c_orm_apply_timestamp_cols(const c_orm_table_meta_t *meta,
   c_orm_int64_t epoch = 0;
   cdd_c_variant_t v_str;
   cdd_c_variant_t v_int;
+  char **first_slot = NULL;
   size_t i;
   c_orm_error_t rc;
 
@@ -9782,15 +9691,28 @@ static c_orm_error_t c_orm_apply_timestamp_cols(const c_orm_table_meta_t *meta,
     const c_orm_column_meta_t *col = &meta->columns[i];
     if ((set_created && strcmp(col->name, "created_at") == 0) ||
         strcmp(col->name, "updated_at") == 0) {
-      const cdd_c_variant_t *vp =
-          (col->type == C_ORM_TYPE_INT64) ? &v_int : &v_str;
+      int is_i64 = (col->type == C_ORM_TYPE_INT64);
+      const cdd_c_variant_t *vp = is_i64 ? &v_int : &v_str;
+      char **sptr =
+          is_i64 ? NULL : (char **)(void *)((char *)obj + col->offset);
+      int was_null = (sptr && *sptr == NULL) ? 1 : 0;
       rc = c_orm_set_field_value(meta, obj, col->name, vp);
       if (rc != C_ORM_OK) {
-        return rc;
+        goto cleanup;
+      }
+      if (was_null * (first_slot == NULL)) {
+        first_slot = sptr;
       }
     }
   }
   return C_ORM_OK;
+
+cleanup:
+  if (first_slot) {
+    c_orm_system_free(*first_slot);
+    *first_slot = NULL;
+  }
+  return rc;
 }
 
 /**
@@ -9854,6 +9776,7 @@ static c_orm_error_t c_orm_exec_soft_delete(c_orm_db_t *db,
   const char *fields[2];
   size_t n_fields = 0;
   size_t i;
+  char **del_slot = NULL;
   cdd_c_variant_t v_str;
   cdd_c_variant_t v_int;
   cdd_c_variant_t v_one;
@@ -9876,22 +9799,38 @@ static c_orm_error_t c_orm_exec_soft_delete(c_orm_db_t *db,
   for (i = 0; i < meta->num_columns && n_fields < 2; ++i) {
     const c_orm_column_meta_t *col = &meta->columns[i];
     if (strcmp(col->name, "deleted_at") == 0) {
-      const cdd_c_variant_t *vp =
-          (col->type == C_ORM_TYPE_INT64) ? &v_int : &v_str;
+      int is_i64 = (col->type == C_ORM_TYPE_INT64);
+      const cdd_c_variant_t *vp = is_i64 ? &v_int : &v_str;
+      char **sptr =
+          is_i64 ? NULL : (char **)(void *)((char *)obj + col->offset);
+      int was_null = (sptr && *sptr == NULL) ? 1 : 0;
       rc = c_orm_set_field_value(meta, obj, col->name, vp);
       if (rc != C_ORM_OK) {
-        return rc;
+        goto cleanup;
+      }
+      if (was_null) {
+        del_slot = sptr;
       }
       fields[n_fields++] = col->name;
     } else if (strcmp(col->name, "is_deleted") == 0) {
       rc = c_orm_set_field_value(meta, obj, col->name, &v_one);
       if (rc != C_ORM_OK) {
-        return rc;
+        goto cleanup;
       }
       fields[n_fields++] = col->name;
     }
   }
-  return c_orm_update_partial(db, meta, obj, fields, n_fields);
+  rc = c_orm_update_partial(db, meta, obj, fields, n_fields);
+  if (rc == C_ORM_OK) {
+    return C_ORM_OK;
+  }
+
+cleanup:
+  if (del_slot) {
+    c_orm_system_free(*del_slot);
+    *del_slot = NULL;
+  }
+  return rc;
 }
 
 /**
@@ -9992,42 +9931,35 @@ C_ORM_EXPORT c_orm_error_t c_orm_update_partial(c_orm_db_t *db,
     return rc;
   rc = c_orm_string_builder_append(sb, "UPDATE ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto partial_sb_err;
   }
   rc = c_orm_string_builder_append(sb, meta->name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto partial_sb_err;
   }
   rc = c_orm_string_builder_append(sb, " SET ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto partial_sb_err;
   }
 
   for (i = 0; i < num_fields; i++) {
     if (i > 0) {
       rc = c_orm_string_builder_append(sb, ", ");
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto partial_sb_err;
       }
     }
     rc = c_orm_string_builder_append(sb, fields[i]);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto partial_sb_err;
     }
     rc = c_orm_string_builder_append(sb, " = ");
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto partial_sb_err;
     }
     rc = c_orm_append_placeholder(sb, is_pg, i + 1);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto partial_sb_err;
     }
   }
 
@@ -10039,41 +9971,35 @@ C_ORM_EXPORT c_orm_error_t c_orm_update_partial(c_orm_db_t *db,
   }
 
   if (!pk_col) {
-    c_orm_string_builder_free(sb);
-    return C_ORM_ERROR_UNKNOWN;
+    rc = C_ORM_ERROR_UNKNOWN;
+    goto partial_sb_err;
   }
 
   rc = c_orm_string_builder_append(sb, " WHERE ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto partial_sb_err;
   }
   rc = c_orm_string_builder_append(sb, pk_col->name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto partial_sb_err;
   }
   rc = c_orm_string_builder_append(sb, " = ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto partial_sb_err;
   }
   rc = c_orm_append_placeholder(sb, is_pg, num_fields + 1);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto partial_sb_err;
   }
 
   {
     const char *sql_str;
     if ((rc = c_orm_string_builder_get(sb, &sql_str)) != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto partial_sb_err;
     }
     rc = c_orm_prepare_cached(db, sql_str, &query);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto partial_sb_err;
     }
   }
   c_orm_string_builder_free(sb);
@@ -10084,10 +10010,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_update_partial(c_orm_db_t *db,
       if (strcmp(meta->columns[j].name, fields[i]) == 0) {
         rc = bind_single_col(db, query, &meta->columns[j], obj, &bind_idx);
         if (rc != C_ORM_OK) {
-          c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-          if (fin_rc != C_ORM_OK)
-            return fin_rc;
-          return rc;
+          goto partial_q_err;
         }
         break;
       }
@@ -10099,27 +10022,30 @@ C_ORM_EXPORT c_orm_error_t c_orm_update_partial(c_orm_db_t *db,
       pk_col->type == C_ORM_TYPE_STRING) {
     rc = bind_single_col(db, query, pk_col, obj, &bind_idx);
     if (rc != C_ORM_OK) {
-      c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-      if (fin_rc != C_ORM_OK)
-        return fin_rc;
-      return rc;
+      goto partial_q_err;
     }
   } else {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    return C_ORM_ERROR_UNKNOWN;
+    rc = C_ORM_ERROR_UNKNOWN;
+    goto partial_q_err;
   }
 
   rc = db->vtable->step(query, &has_row);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    return rc;
+    goto partial_q_err;
   }
   LOG_DEBUG("c_orm_update_partial: exit");
   return c_orm_finalize_cached(db, query);
+
+partial_q_err: {
+  c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
+  if (fin_rc != C_ORM_OK)
+    return fin_rc;
+  return rc;
+}
+
+partial_sb_err:
+  c_orm_string_builder_free(sb);
+  return rc;
 }
 
 /**
@@ -10412,6 +10338,37 @@ c_orm_lazy_load(c_orm_db_t *db, const c_orm_table_meta_t *parent_meta,
 }
 
 /**
+ * @brief Resolves the pointer slot of a nullable INT32/INT64 field on `obj` if
+ * that pointer is currently NULL, or sets `*out_slot = NULL` otherwise.
+ * @param meta Table metadata.
+ * @param obj Target struct instance.
+ * @param field_name Column name.
+ * @param out_slot Output pointer receiving the NULL pointer field slot or NULL.
+ * @return C_ORM_OK.
+ */
+static c_orm_error_t api_nullable_null_int_slot(const c_orm_table_meta_t *meta,
+                                                void *obj,
+                                                const char *field_name,
+                                                void ***out_slot) {
+  size_t i;
+  *out_slot = NULL;
+  for (i = 0; i < meta->num_columns; ++i) {
+    if (strcmp(meta->columns[i].name, field_name) == 0) {
+      int is_int = (meta->columns[i].type == C_ORM_TYPE_INT32) +
+                   (meta->columns[i].type == C_ORM_TYPE_INT64);
+      if ((meta->columns[i].is_nullable != 0) * (is_int != 0)) {
+        void **slot = (void **)(void *)((char *)obj + meta->columns[i].offset);
+        if (*slot == NULL) {
+          *out_slot = slot;
+        }
+      }
+      break;
+    }
+  }
+  return C_ORM_OK;
+}
+
+/**
  * @brief Attach a child object to a parent object's relationship.
  *
  * Supports One-to-Many and Many-to-Many.
@@ -10457,15 +10414,16 @@ C_ORM_EXPORT c_orm_error_t c_orm_attach(c_orm_db_t *db,
   if (rel->on_attach) {
     rc = rel->on_attach(parent_obj, child_obj, db);
     if (rc != C_ORM_OK) {
-      {
-        LOG_DEBUG("c_orm_attach: exit");
-        return rc;
-      }
+      LOG_DEBUG("c_orm_attach: exit");
+      return rc;
     }
   }
 
   if (rel->type == C_ORM_RELATION_ONE_TO_MANY) {
     int64_t parent_pk = 0;
+    void **fk_alloc_slot = NULL;
+    rc = api_nullable_null_int_slot(rel->target_meta, child_obj,
+                                    rel->foreign_key, &fk_alloc_slot);
     rc = get_int_field(parent_meta, parent_obj, rel->local_key, &parent_pk);
     if (rc != C_ORM_OK) {
       LOG_DEBUG("c_orm_attach: exit");
@@ -10479,8 +10437,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_attach(c_orm_db_t *db,
       return rc;
     }
 
+    rc = c_orm_save(db, rel->target_meta, child_obj);
+    if ((rc != C_ORM_OK) * (fk_alloc_slot != NULL)) {
+      c_orm_system_free(*fk_alloc_slot);
+      *fk_alloc_slot = NULL;
+    }
     LOG_DEBUG("c_orm_attach: exit");
-    return c_orm_save(db, rel->target_meta, child_obj);
+    return rc;
   } else if (rel->type == C_ORM_RELATION_MANY_TO_MANY) {
     char sql[512];
     c_orm_query_t *q;
@@ -10520,27 +10483,25 @@ C_ORM_EXPORT c_orm_error_t c_orm_attach(c_orm_db_t *db,
 
     rc = db->vtable->bind_int64(q, 1, parent_pk);
     if (rc != C_ORM_OK) {
-      c_orm_error_t fin_rc = c_orm_finalize_cached(db, q);
-      if (fin_rc != C_ORM_OK)
-        return fin_rc;
-      return rc;
+      goto attach_m2m_err;
     }
     rc = db->vtable->bind_int64(q, 2, child_pk);
     if (rc != C_ORM_OK) {
-      c_orm_error_t fin_rc = c_orm_finalize_cached(db, q);
-      if (fin_rc != C_ORM_OK)
-        return fin_rc;
-      return rc;
+      goto attach_m2m_err;
     }
     rc = db->vtable->step(q, &has_row);
     if (rc != C_ORM_OK) {
-      c_orm_error_t fin_rc = c_orm_finalize_cached(db, q);
-      if (fin_rc != C_ORM_OK)
-        return fin_rc;
-      return rc;
+      goto attach_m2m_err;
     }
     LOG_DEBUG("c_orm_attach: exit");
     return c_orm_finalize_cached(db, q);
+
+  attach_m2m_err: {
+    c_orm_error_t fin_rc = c_orm_finalize_cached(db, q);
+    if (fin_rc != C_ORM_OK)
+      return fin_rc;
+    return rc;
+  }
   }
 
   LOG_DEBUG("c_orm_attach: exit");
@@ -10746,17 +10707,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_sync(
 
     rc = db->vtable->bind_int64(q, 1, parent_pk);
     if (rc != C_ORM_OK) {
-      c_orm_error_t fin_rc = c_orm_finalize_cached(db, q);
-      if (fin_rc != C_ORM_OK)
-        return fin_rc;
-      return rc;
+      goto sync_o2m_q_err;
     }
     rc = db->vtable->step(q, &has_row);
     if (rc != C_ORM_OK) {
-      c_orm_error_t fin_rc = c_orm_finalize_cached(db, q);
-      if (fin_rc != C_ORM_OK)
-        return fin_rc;
-      return rc;
+      goto sync_o2m_q_err;
     }
     rc = c_orm_finalize_cached(db, q);
     if (rc != C_ORM_OK) {
@@ -10768,6 +10723,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_sync(
     for (i = 0; i < num_children; i++) {
       void *child_obj =
           (char *)children_array + (i * rel->target_meta->struct_size);
+      void **fk_alloc_slot = NULL;
+      rc = api_nullable_null_int_slot(rel->target_meta, child_obj,
+                                      rel->foreign_key, &fk_alloc_slot);
       rc = set_int_field(rel->target_meta, child_obj, rel->foreign_key,
                          parent_pk);
       if (rc != C_ORM_OK) {
@@ -10776,12 +10734,23 @@ C_ORM_EXPORT c_orm_error_t c_orm_sync(
       }
       rc = c_orm_save(db, rel->target_meta, child_obj);
       if (rc != C_ORM_OK) {
+        if (fk_alloc_slot) {
+          c_orm_system_free(*fk_alloc_slot);
+          *fk_alloc_slot = NULL;
+        }
         LOG_DEBUG("c_orm_sync: exit");
         return rc;
       }
     }
     LOG_DEBUG("c_orm_sync: exit");
     return C_ORM_OK;
+
+  sync_o2m_q_err: {
+    c_orm_error_t fin_rc = c_orm_finalize_cached(db, q);
+    if (fin_rc != C_ORM_OK)
+      return fin_rc;
+    return rc;
+  }
   } else if (rel->type == C_ORM_RELATION_MANY_TO_MANY) {
     char sql[512];
     c_orm_query_t *q;
@@ -10813,17 +10782,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_sync(
 
     rc = db->vtable->bind_int64(q, 1, parent_pk);
     if (rc != C_ORM_OK) {
-      c_orm_error_t fin_rc = c_orm_finalize_cached(db, q);
-      if (fin_rc != C_ORM_OK)
-        return fin_rc;
-      return rc;
+      goto sync_m2m_err;
     }
     rc = db->vtable->step(q, &has_row);
     if (rc != C_ORM_OK) {
-      c_orm_error_t fin_rc = c_orm_finalize_cached(db, q);
-      if (fin_rc != C_ORM_OK)
-        return fin_rc;
-      return rc;
+      goto sync_m2m_err;
     }
     rc = c_orm_finalize_cached(db, q);
     if (rc != C_ORM_OK) {
@@ -10958,47 +10921,40 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_generic(c_orm_db_t *db,
 
   rc = c_orm_string_builder_append(sb, "INSERT INTO ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto ins_gen_sb_err;
   }
   rc = c_orm_append_dialect_table(sb, db, meta->name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto ins_gen_sb_err;
   }
   rc = c_orm_string_builder_append(sb, " (");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto ins_gen_sb_err;
   }
 
   for (i = 0; i < meta->num_columns; i++) {
     if (i > 0) {
       rc = c_orm_string_builder_append(sb, ", ");
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto ins_gen_sb_err;
       }
     }
     rc = c_orm_append_dialect_col(sb, db, meta->columns[i].name);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto ins_gen_sb_err;
     }
   }
 
   rc = c_orm_string_builder_append(sb, ") VALUES (");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto ins_gen_sb_err;
   }
 
   for (i = 0; i < meta->num_columns; i++) {
     if (i > 0) {
       rc = c_orm_string_builder_append(sb, ", ");
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto ins_gen_sb_err;
       }
     }
     rc = c_orm_append_placeholder(
@@ -11006,46 +10962,33 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_generic(c_orm_db_t *db,
         (db->driver_name && strcmp(db->driver_name, "postgres") == 0) ? 1 : 0,
         i + 1U);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto ins_gen_sb_err;
     }
   }
   rc = c_orm_string_builder_append(sb, ")");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto ins_gen_sb_err;
   }
 
   if ((rc = c_orm_string_builder_get(sb, &sql_str)) != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto ins_gen_sb_err;
   }
 
   rc = db->vtable->prepare(db, sql_str, &query);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    LOG_DEBUG("c_orm_insert_generic: exit");
-    return rc;
+    goto ins_gen_sb_err;
   }
   c_orm_string_builder_free(sb);
 
   rc = bind_row(db, query, meta, ptr, 0, &bind_idx);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = db->vtable->finalize(query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_insert_generic: exit");
-    return rc;
+    goto ins_gen_q_err;
   }
 
   rc = db->vtable->step(query, &has_row);
   if (rc != C_ORM_OK) {
     if (rc != C_ORM_ERROR_NOT_FOUND) {
-      c_orm_error_t fin_rc = db->vtable->finalize(query);
-      if (fin_rc != C_ORM_OK)
-        return fin_rc;
-      LOG_DEBUG("c_orm_insert_generic: exit");
-      return rc;
+      goto ins_gen_q_err;
     }
   }
   rc = db->vtable->finalize(query);
@@ -11053,6 +10996,19 @@ C_ORM_EXPORT c_orm_error_t c_orm_insert_generic(c_orm_db_t *db,
     return rc;
   LOG_DEBUG("c_orm_insert_generic: exit");
   return C_ORM_OK;
+
+ins_gen_q_err: {
+  c_orm_error_t fin_rc = db->vtable->finalize(query);
+  if (fin_rc != C_ORM_OK)
+    return fin_rc;
+  LOG_DEBUG("c_orm_insert_generic: exit");
+  return rc;
+}
+
+ins_gen_sb_err:
+  c_orm_string_builder_free(sb);
+  LOG_DEBUG("c_orm_insert_generic: exit");
+  return rc;
 }
 
 /**
@@ -11102,83 +11058,59 @@ C_ORM_EXPORT c_orm_error_t c_orm_get_generic(c_orm_db_t *db,
 
   rc = c_orm_string_builder_append(sb, "SELECT * FROM ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto get_gen_sb_err;
   }
   rc = c_orm_append_dialect_table(sb, db, meta->name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto get_gen_sb_err;
   }
   rc = c_orm_string_builder_append(sb, " WHERE ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto get_gen_sb_err;
   }
   rc = c_orm_append_dialect_col(sb, db, pk_col->name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto get_gen_sb_err;
   }
   rc = c_orm_string_builder_append(sb, " = ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto get_gen_sb_err;
   }
   rc = c_orm_append_placeholder(
       sb, (db->driver_name && strcmp(db->driver_name, "postgres") == 0) ? 1 : 0,
       1U);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto get_gen_sb_err;
   }
 
   if ((rc = c_orm_string_builder_get(sb, &sql_str)) != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto get_gen_sb_err;
   }
 
   rc = db->vtable->prepare(db, sql_str, &query);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-
-    LOG_DEBUG("c_orm_get_generic: exit");
-    return rc;
+    goto get_gen_sb_err;
   }
   c_orm_string_builder_free(sb);
 
   rc = db->vtable->bind_int32(query, 1, pk_val);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = db->vtable->finalize(query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_get_generic: exit");
-    return rc;
+    goto get_gen_q_err;
   }
 
   rc = db->vtable->step(query, &has_row);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = db->vtable->finalize(query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_get_generic: exit");
-    return rc;
+    goto get_gen_q_err;
   }
 
   if (!has_row) {
-    rc = db->vtable->finalize(query);
-    if (rc != C_ORM_OK)
-      return rc;
-    LOG_DEBUG("c_orm_get_generic: exit");
-    return C_ORM_ERROR_NOT_FOUND;
+    rc = C_ORM_ERROR_NOT_FOUND;
+    goto get_gen_q_err;
   }
 
   rc = c_orm_hydrate_row(db, query, meta, out_struct);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = db->vtable->finalize(query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    return rc;
+    goto get_gen_q_err;
   }
   rc = db->vtable->finalize(query);
   if (rc != C_ORM_OK) {
@@ -11187,6 +11119,19 @@ C_ORM_EXPORT c_orm_error_t c_orm_get_generic(c_orm_db_t *db,
   }
   LOG_DEBUG("c_orm_get_generic: exit");
   return C_ORM_OK;
+
+get_gen_q_err: {
+  c_orm_error_t fin_rc = db->vtable->finalize(query);
+  if (fin_rc != C_ORM_OK)
+    return fin_rc;
+  LOG_DEBUG("c_orm_get_generic: exit");
+  return rc;
+}
+
+get_gen_sb_err:
+  c_orm_string_builder_free(sb);
+  LOG_DEBUG("c_orm_get_generic: exit");
+  return rc;
 }
 
 /**
@@ -11225,36 +11170,28 @@ c_orm_find_all_generic(c_orm_db_t *db, const c_orm_table_meta_t *meta,
 
   rc = c_orm_string_builder_append(sb, "SELECT * FROM ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto find_all_gen_sb_err;
   }
   rc = c_orm_append_dialect_table(sb, db, meta->name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto find_all_gen_sb_err;
   }
 
   if ((rc = c_orm_string_builder_get(sb, &sql_str)) != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto find_all_gen_sb_err;
   }
 
   rc = db->vtable->prepare(db, sql_str, &query);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    LOG_DEBUG("c_orm_find_all_generic: exit");
-    return rc;
+    goto find_all_gen_sb_err;
   }
   c_orm_string_builder_free(sb);
 
   data = NULL;
   rc = c_orm_system_calloc(cap, meta->struct_size, &data);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = db->vtable->finalize(query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
     LOG_DEBUG("c_orm_find_all_generic: OOM");
-    return rc;
+    goto find_all_gen_cleanup;
   }
 
   while (1) {
@@ -11307,6 +11244,11 @@ find_all_gen_cleanup: {
   LOG_DEBUG("c_orm_find_all_generic: exit");
   return rc;
 }
+
+find_all_gen_sb_err:
+  c_orm_string_builder_free(sb);
+  LOG_DEBUG("c_orm_find_all_generic: exit");
+  return rc;
 }
 /**
  * @brief Generic dynamically constructed get by string PK.
@@ -11355,83 +11297,59 @@ c_orm_get_generic_string(c_orm_db_t *db, const c_orm_table_meta_t *meta,
 
   rc = c_orm_string_builder_append(sb, "SELECT * FROM ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto get_gen_str_sb_err;
   }
   rc = c_orm_append_dialect_table(sb, db, meta->name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto get_gen_str_sb_err;
   }
   rc = c_orm_string_builder_append(sb, " WHERE ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto get_gen_str_sb_err;
   }
   rc = c_orm_append_dialect_col(sb, db, pk_col->name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto get_gen_str_sb_err;
   }
   rc = c_orm_string_builder_append(sb, " = ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto get_gen_str_sb_err;
   }
   rc = c_orm_append_placeholder(
       sb, (db->driver_name && strcmp(db->driver_name, "postgres") == 0) ? 1 : 0,
       1U);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto get_gen_str_sb_err;
   }
 
   if ((rc = c_orm_string_builder_get(sb, &sql_str)) != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto get_gen_str_sb_err;
   }
 
   rc = db->vtable->prepare(db, sql_str, &query);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-
-    LOG_DEBUG("c_orm_get_generic_string: exit");
-    return rc;
+    goto get_gen_str_sb_err;
   }
   c_orm_string_builder_free(sb);
 
   rc = db->vtable->bind_string(query, 1, pk_val);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = db->vtable->finalize(query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_get_generic_string: exit");
-    return rc;
+    goto get_gen_str_q_err;
   }
 
   rc = db->vtable->step(query, &has_row);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = db->vtable->finalize(query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    LOG_DEBUG("c_orm_get_generic_string: exit");
-    return rc;
+    goto get_gen_str_q_err;
   }
 
   if (!has_row) {
-    rc = db->vtable->finalize(query);
-    if (rc != C_ORM_OK)
-      return rc;
-    LOG_DEBUG("c_orm_get_generic_string: exit");
-    return C_ORM_ERROR_NOT_FOUND;
+    rc = C_ORM_ERROR_NOT_FOUND;
+    goto get_gen_str_q_err;
   }
 
   rc = c_orm_hydrate_row(db, query, meta, out_struct);
   if (rc != C_ORM_OK) {
-    c_orm_error_t fin_rc = db->vtable->finalize(query);
-    if (fin_rc != C_ORM_OK)
-      return fin_rc;
-    return rc;
+    goto get_gen_str_q_err;
   }
   rc = db->vtable->finalize(query);
   if (rc != C_ORM_OK) {
@@ -11440,6 +11358,19 @@ c_orm_get_generic_string(c_orm_db_t *db, const c_orm_table_meta_t *meta,
   }
   LOG_DEBUG("c_orm_get_generic_string: exit");
   return C_ORM_OK;
+
+get_gen_str_q_err: {
+  c_orm_error_t fin_rc = db->vtable->finalize(query);
+  if (fin_rc != C_ORM_OK)
+    return fin_rc;
+  LOG_DEBUG("c_orm_get_generic_string: exit");
+  return rc;
+}
+
+get_gen_str_sb_err:
+  c_orm_string_builder_free(sb);
+  LOG_DEBUG("c_orm_get_generic_string: exit");
+  return rc;
 }
 
 #ifdef __EMSCRIPTEN__

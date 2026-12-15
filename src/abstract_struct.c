@@ -753,31 +753,28 @@ cdd_c_abstract_struct_to_json(const cdd_c_abstract_struct_t *astruct,
       rc = c_orm_decimal_to_str(&kv->value.value.d_val, dbuf, sizeof(dbuf),
                                 NULL);
       if (rc != C_ORM_OK) {
-        abs_json_value_free(root_val);
-        return rc;
+        goto cleanup;
       }
       jstatus = json_object_set_string(root_obj, kv->key, dbuf);
     } else if (kv->value.type == CDD_C_VARIANT_TYPE_BLOB) {
       jstatus = json_object_set_string(root_obj, kv->key, "<blob>");
     }
     if (jstatus != JSONSuccess) {
-      abs_json_value_free(root_val);
-      return C_ORM_ERROR_MEMORY;
+      rc = C_ORM_ERROR_MEMORY;
+      goto cleanup;
     }
   }
 
   if (cdd_json_serialize_to_string(root_val, &raw_json) != CDD_C_SUCCESS) {
-    abs_json_value_free(root_val);
-    return C_ORM_ERROR_MEMORY;
+    rc = C_ORM_ERROR_MEMORY;
+    goto cleanup;
   }
-  abs_json_value_free(root_val);
   rc = c_orm_strdup(raw_json, out_json);
-  if (rc != C_ORM_OK) {
-    abs_json_str_free(raw_json);
-    return rc;
-  }
+
+cleanup:
   abs_json_str_free(raw_json);
-  return C_ORM_OK;
+  abs_json_value_free(root_val);
+  return rc;
 }
 
 c_orm_error_t
@@ -801,8 +798,8 @@ cdd_c_abstract_struct_from_json(const char *json,
   }
 
   if (root_val->type != JSONObject) {
-    abs_json_value_free(root_val);
-    return C_ORM_ERROR_VALIDATION;
+    rc = C_ORM_ERROR_VALIDATION;
+    goto cleanup;
   }
 
   root_obj = root_val->object_val;
@@ -833,14 +830,16 @@ cdd_c_abstract_struct_from_json(const char *json,
 
     rc = cdd_c_abstract_set(out_astruct, key, &variant);
     if (rc != C_ORM_OK) {
-      abs_json_value_free(root_val);
-      cdd_c_abstract_struct_free(out_astruct);
-      return rc;
+      goto cleanup;
     }
   }
 
+cleanup:
+  if (rc != C_ORM_OK) {
+    cdd_c_abstract_struct_free(out_astruct);
+  }
   abs_json_value_free(root_val);
-  return C_ORM_OK;
+  return rc;
 }
 
 c_orm_error_t cdd_c_abstract_hydrate(cdd_c_abstract_struct_t *out_astruct,
@@ -1786,8 +1785,11 @@ cdd_c_inspect_schema_odbc(c_orm_db_t *db, const char *table_name,
   }
   init_rc = cdd_c_abstract_struct_array_init(out_schema, count > 0 ? count : 4);
   if (init_rc != C_ORM_OK) {
-    c_orm_odbc_free_column_list(cols, count);
-    return C_ORM_ERROR_MEMORY;
+    out_schema->items = NULL;
+    out_schema->count = 0;
+    out_schema->capacity = 0;
+    rc = C_ORM_ERROR_MEMORY;
+    goto cleanup;
   }
 
   for (i = 0; i < count; ++i) {
@@ -1796,13 +1798,19 @@ cdd_c_inspect_schema_odbc(c_orm_db_t *db, const char *table_name,
         (c_orm_int64_t)cols[i].column_size,
         (c_orm_int64_t)cols[i].decimal_digits, cols[i].is_nullable ? 0 : 1);
     if (rc != C_ORM_OK) {
-      cdd_c_abstract_struct_array_free(out_schema);
-      c_orm_odbc_free_column_list(cols, count);
-      return rc;
+      goto cleanup;
     }
   }
 
-  return c_orm_odbc_free_column_list(cols, count);
+cleanup: {
+  c_orm_error_t free_rc = c_orm_odbc_free_column_list(cols, count);
+  rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                       (rc == C_ORM_OK) * (int)free_rc);
+  if (rc != C_ORM_OK) {
+    cdd_c_abstract_struct_array_free(out_schema);
+  }
+  return rc;
+}
 }
 
 C_ORM_EXPORT c_orm_error_t
@@ -1811,7 +1819,6 @@ cdd_c_inspect_schema_db2(c_orm_db_t *db, const char *table_name,
   c_orm_query_t *q = NULL;
   int has_row = 0;
   c_orm_error_t rc;
-  c_orm_error_t init_rc;
   c_orm_error_t fin_rc;
   const char *luw_sql =
       "SELECT COLNAME, TYPENAME, LENGTH, SCALE, NULLS FROM SYSCAT.COLUMNS "
@@ -1873,13 +1880,12 @@ try_odbc:;
   return cdd_c_inspect_schema_odbc(db, table_name, out_schema);
 
 have_catalog_query:;
-  init_rc = cdd_c_abstract_struct_array_init(out_schema, 8);
-  if (init_rc != C_ORM_OK) {
-    fin_rc = db->vtable->finalize(q);
-    if (fin_rc != C_ORM_OK) {
-      return fin_rc;
-    }
-    return init_rc;
+  out_schema->items = NULL;
+  out_schema->count = 0;
+  out_schema->capacity = 0;
+  rc = cdd_c_abstract_struct_array_init(out_schema, 8);
+  if (rc != C_ORM_OK) {
+    goto cleanup_catalog;
   }
 
   while (has_row) {
@@ -1888,27 +1894,26 @@ have_catalog_query:;
     const char *nulls = NULL;
     int32_t clen = 0;
     int32_t cscale = 0;
-    c_orm_error_t col_rc;
 
-    col_rc = db->vtable->get_string(q, 0, &cname);
-    if (col_rc != C_ORM_OK) {
-      goto db2_col_err;
+    rc = db->vtable->get_string(q, 0, &cname);
+    if (rc != C_ORM_OK) {
+      goto cleanup_catalog;
     }
-    col_rc = db->vtable->get_string(q, 1, &tname);
-    if (col_rc != C_ORM_OK) {
-      goto db2_col_err;
+    rc = db->vtable->get_string(q, 1, &tname);
+    if (rc != C_ORM_OK) {
+      goto cleanup_catalog;
     }
-    col_rc = db->vtable->get_int32(q, 2, &clen);
-    if (col_rc != C_ORM_OK) {
-      goto db2_col_err;
+    rc = db->vtable->get_int32(q, 2, &clen);
+    if (rc != C_ORM_OK) {
+      goto cleanup_catalog;
     }
-    col_rc = db->vtable->get_int32(q, 3, &cscale);
-    if (col_rc != C_ORM_OK) {
-      goto db2_col_err;
+    rc = db->vtable->get_int32(q, 3, &cscale);
+    if (rc != C_ORM_OK) {
+      goto cleanup_catalog;
     }
-    col_rc = db->vtable->get_string(q, 4, &nulls);
-    if (col_rc != C_ORM_OK) {
-      goto db2_col_err;
+    rc = db->vtable->get_string(q, 4, &nulls);
+    if (rc != C_ORM_OK) {
+      goto cleanup_catalog;
     }
 
     if (cname && tname) {
@@ -1917,39 +1922,23 @@ have_catalog_query:;
           (c_orm_int64_t)clen, (c_orm_int64_t)cscale,
           (nulls && nulls[0] == 'N') ? 1 : 0);
       if (rc != C_ORM_OK) {
-        cdd_c_abstract_struct_array_free(out_schema);
-        fin_rc = db->vtable->finalize(q);
-        if (fin_rc != C_ORM_OK) {
-          return fin_rc;
-        }
-        return rc;
+        goto cleanup_catalog;
       }
     }
 
     rc = db->vtable->step(q, &has_row);
     if (rc != C_ORM_OK) {
-      cdd_c_abstract_struct_array_free(out_schema);
-      fin_rc = db->vtable->finalize(q);
-      if (fin_rc != C_ORM_OK) {
-        return fin_rc;
-      }
-      return rc;
+      goto cleanup_catalog;
     }
-    continue;
-
-  db2_col_err:;
-    cdd_c_abstract_struct_array_free(out_schema);
-    fin_rc = db->vtable->finalize(q);
-    if (fin_rc != C_ORM_OK) {
-      return fin_rc;
-    }
-    return col_rc;
   }
 
+cleanup_catalog:
   fin_rc = db->vtable->finalize(q);
   if (fin_rc != C_ORM_OK) {
-    cdd_c_abstract_struct_array_free(out_schema);
-    return fin_rc;
+    rc = fin_rc;
   }
-  return init_rc;
+  if (rc != C_ORM_OK) {
+    cdd_c_abstract_struct_array_free(out_schema);
+  }
+  return rc;
 }

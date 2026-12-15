@@ -71,12 +71,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_select_builder_init(
     LOG_DEBUG("c_orm_select_builder_init: OOM");
     return rc;
   }
+  b->sb = NULL;
 
   rc = c_orm_string_builder_init(&b->sb);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_select_builder_init: string builder init failed");
-    c_orm_system_free(b);
-    return rc;
+    goto cleanup;
   }
 
   b->meta = meta;
@@ -93,21 +93,22 @@ C_ORM_EXPORT c_orm_error_t c_orm_select_builder_init(
 
   rc = c_orm_string_builder_append(b->sb, "SELECT * FROM ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(b->sb);
-    c_orm_system_free(b);
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_string_builder_append(b->sb, meta->name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(b->sb);
-    c_orm_system_free(b);
-    return rc;
+    goto cleanup;
   }
 
   *out_builder = b;
 
   LOG_DEBUG("c_orm_select_builder_init: exit");
   rc = C_ORM_OK;
+  return rc;
+
+cleanup:
+  c_orm_string_builder_free(b->sb);
+  c_orm_system_free(b);
   return rc;
 }
 
@@ -1365,12 +1366,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_update_builder_init(
     LOG_DEBUG("c_orm_update_builder_init: OOM");
     return rc;
   }
+  b->sb = NULL;
 
   rc = c_orm_string_builder_init(&b->sb);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_update_builder_init: string builder init failed");
-    c_orm_system_free(b);
-    return rc;
+    goto cleanup;
   }
 
   b->meta = meta;
@@ -1382,27 +1383,26 @@ C_ORM_EXPORT c_orm_error_t c_orm_update_builder_init(
 
   rc = c_orm_string_builder_append(b->sb, "UPDATE ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(b->sb);
-    c_orm_system_free(b);
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_string_builder_append(b->sb, meta->name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(b->sb);
-    c_orm_system_free(b);
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_string_builder_append(b->sb, " SET ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(b->sb);
-    c_orm_system_free(b);
-    return rc;
+    goto cleanup;
   }
 
   *out_builder = b;
 
   LOG_DEBUG("c_orm_update_builder_init: exit");
   rc = C_ORM_OK;
+  return rc;
+
+cleanup:
+  c_orm_string_builder_free(b->sb);
+  c_orm_system_free(b);
   return rc;
 }
 

@@ -245,6 +245,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
     size_t *out_count) {
   char **names = NULL;
   size_t names_count = 0;
+  char *full_path = NULL;
   c_orm_migration_t *migs = NULL;
   size_t count = 0;
   size_t cap = 0;
@@ -275,7 +276,6 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
 
   for (ni = 0; ni < names_count; ++ni) {
     const char *utf8_name = names[ni];
-    char *full_path = NULL;
     size_t flen;
     char ver_buf[64];
     char name_buf[128];
@@ -297,11 +297,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
                                        sizeof(ver_buf), name_buf,
                                        sizeof(name_buf));
       if (rc != C_ORM_OK) {
-        c_orm_system_free(full_path);
         goto load_err;
       }
       rc = c_orm_fs_read_file_text(full_path, &sql_text, NULL);
       c_orm_system_free(full_path);
+      full_path = NULL;
       if (rc != C_ORM_OK) {
         goto load_err;
       }
@@ -321,11 +321,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
                                        sizeof(ver_buf), name_buf,
                                        sizeof(name_buf));
       if (rc != C_ORM_OK) {
-        c_orm_system_free(full_path);
         goto load_err;
       }
       rc = c_orm_fs_read_file_text(full_path, &sql_text, NULL);
       c_orm_system_free(full_path);
+      full_path = NULL;
       if (rc != C_ORM_OK) {
         goto load_err;
       }
@@ -345,11 +345,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
                                        sizeof(ver_buf), name_buf,
                                        sizeof(name_buf));
       if (rc != C_ORM_OK) {
-        c_orm_system_free(full_path);
         goto load_err;
       }
       rc = parse_migration_file(full_path, &stmts);
       c_orm_system_free(full_path);
+      full_path = NULL;
       if (rc != C_ORM_OK) {
         goto load_err;
       }
@@ -398,6 +398,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_migration_load_dir(
   return rc;
 
 load_err:
+  c_orm_system_free(full_path);
   mig_names_cleanup_free(names, names_count);
   c_orm_migration_free_array(migs, count);
   return rc;
@@ -536,9 +537,7 @@ static c_orm_error_t mig_is_version_applied(c_orm_db_t *db, const char *version,
                                             int *out_applied) {
   c_orm_query_t *q = NULL;
   int has_row = 0;
-  c_orm_error_t prep_rc;
-  c_orm_error_t bind_rc;
-  c_orm_error_t step_rc;
+  c_orm_error_t rc;
   c_orm_error_t fin_rc;
   const char *chk_sql =
       (db->driver_name && (strcmp(db->driver_name, "db2") == 0 ||
@@ -547,36 +546,30 @@ static c_orm_error_t mig_is_version_applied(c_orm_db_t *db, const char *version,
           : "SELECT id FROM _c_orm_migrations WHERE version = ?";
 
   *out_applied = 0;
-  prep_rc = db->vtable->prepare(db, chk_sql, &q);
-  if (prep_rc != C_ORM_OK) {
-    return (prep_rc == C_ORM_ERROR_MEMORY) ? prep_rc : C_ORM_OK;
+  rc = db->vtable->prepare(db, chk_sql, &q);
+  if (rc != C_ORM_OK) {
+    return (rc == C_ORM_ERROR_MEMORY) ? rc : C_ORM_OK;
   }
   if (db->vtable->bind_string) {
-    bind_rc = db->vtable->bind_string(q, 1, version);
-    if (bind_rc != C_ORM_OK) {
-      fin_rc = db->vtable->finalize(q);
-      if (fin_rc != C_ORM_OK) {
-        return fin_rc;
-      }
-      return (bind_rc == C_ORM_ERROR_MEMORY) ? bind_rc : C_ORM_OK;
+    rc = db->vtable->bind_string(q, 1, version);
+    if (rc != C_ORM_OK) {
+      goto cleanup;
     }
   }
-  step_rc = db->vtable->step(q, &has_row);
-  if (step_rc != C_ORM_OK) {
-    fin_rc = db->vtable->finalize(q);
-    if (fin_rc != C_ORM_OK) {
-      return fin_rc;
-    }
-    return (step_rc == C_ORM_ERROR_MEMORY) ? step_rc : C_ORM_OK;
-  }
-  fin_rc = db->vtable->finalize(q);
-  if (fin_rc != C_ORM_OK) {
-    return fin_rc;
+  rc = db->vtable->step(q, &has_row);
+  if (rc != C_ORM_OK) {
+    goto cleanup;
   }
   if (has_row) {
     *out_applied = 1;
   }
-  return C_ORM_OK;
+
+cleanup:
+  fin_rc = db->vtable->finalize(q);
+  if (fin_rc != C_ORM_OK) {
+    return fin_rc;
+  }
+  return (rc == C_ORM_ERROR_MEMORY) ? rc : C_ORM_OK;
 }
 
 /**
@@ -790,13 +783,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_migrate_rollback(
   rc = c_orm_migration_get_applied(db, &applied, &applied_count);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_migrate_rollback: get applied error");
-    unlock_rc = c_orm_migration_unlock(db);
-    if (unlock_rc != C_ORM_OK) {
-      LOG_DEBUG(
-          "c_orm_migrate_rollback: unlock failed during get applied error");
-      return unlock_rc;
-    }
-    return rc;
+    goto rollback_done;
   }
 
   if (steps == 0) {

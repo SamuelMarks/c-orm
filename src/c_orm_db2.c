@@ -732,13 +732,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_set_current_schema(c_orm_db_t *db,
   }
   rc = c_orm_string_builder_append(sb, "SET CURRENT SCHEMA = ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_quote_identifier(sb, schema, '"');
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
 
   if (api->SQLSetConnectAttr) {
@@ -746,21 +744,21 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_set_current_schema(c_orm_db_t *db,
     if (db2_strcpy_opt(schema_mut, sizeof(schema_mut), schema) == C_ORM_OK &&
         C_ORM_SQL_SUCCEEDED(api->SQLSetConnectAttr(
             hdbc, C_ORM_SQL_ATTR_CURRENT_SCHEMA, schema_mut, C_ORM_SQL_NTS))) {
-      return c_orm_string_builder_free(sb);
+      goto cleanup;
     }
   }
 
   rc = c_orm_string_builder_get(sb, &sql);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
   rc = db2_exec_simple(db, sql);
-  if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
-  }
-  return c_orm_string_builder_free(sb);
+
+cleanup: {
+  c_orm_error_t frc = c_orm_string_builder_free(sb);
+  return (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)frc);
+}
 }
 
 C_ORM_EXPORT c_orm_error_t
@@ -906,29 +904,30 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_connect(const char *url,
     rc = c_orm_db2_set_client_info(db, opts.info_userid, opts.info_wrkstn,
                                    opts.info_applname, opts.info_acctstr);
     if (rc != C_ORM_OK) {
-      db2_conn_cleanup_free(db);
-      return rc;
+      goto cleanup;
     }
   }
 
   if (opts.schema[0] != '\0') {
     rc = c_orm_db2_set_current_schema(db, opts.schema);
     if (rc != C_ORM_OK) {
-      db2_conn_cleanup_free(db);
-      return rc;
+      goto cleanup;
     }
   }
 
   if (opts.has_isolation) {
     rc = c_orm_db2_set_isolation(db, opts.isolation);
     if (rc != C_ORM_OK) {
-      db2_conn_cleanup_free(db);
-      return rc;
+      goto cleanup;
     }
   }
 
   *out_db = db;
   return C_ORM_OK;
+
+cleanup:
+  db2_conn_cleanup_free(db);
+  return rc;
 }
 
 /**
@@ -955,32 +954,29 @@ static c_orm_error_t db2_exec_savepoint_cmd(c_orm_db_t *db, const char *prefix,
   }
   rc = c_orm_string_builder_append(sb, prefix);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_quote_identifier(sb, sp_name, '"');
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
   if (suffix[0] != '\0') {
     rc = c_orm_string_builder_append(sb, suffix);
     if (rc != C_ORM_OK) {
-      c_orm_string_builder_free(sb);
-      return rc;
+      goto cleanup;
     }
   }
   rc = c_orm_string_builder_get(sb, &sql);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
   rc = db2_exec_simple(db, sql);
-  if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
-  }
-  return c_orm_string_builder_free(sb);
+
+cleanup: {
+  c_orm_error_t frc = c_orm_string_builder_free(sb);
+  return (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)frc);
+}
 }
 
 C_ORM_EXPORT c_orm_error_t
@@ -1197,8 +1193,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_lob_free_locator(c_orm_db_t *db,
       api->SQLBindParameter(hstmt, 1, C_ORM_SQL_PARAM_INPUT, norm_loc, sql_t, 4,
                             0, &loc_val, (c_orm_sqllen_t)sizeof(loc_val), &ind);
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
-    return c_orm_odbc_harvest_diag_free_stmt(
-        db, hstmt, "SQLBindParameter(FREE LOCATOR)", C_ORM_ERROR_BIND);
+    rc = c_orm_odbc_harvest_diag(db, C_ORM_SQL_HANDLE_STMT, hstmt,
+                                 "SQLBindParameter(FREE LOCATOR)",
+                                 C_ORM_ERROR_BIND);
+    goto cleanup;
   }
 
   if (api->SQLExecDirect) {
@@ -1219,16 +1217,19 @@ C_ORM_EXPORT c_orm_error_t c_orm_db2_lob_free_locator(c_orm_db_t *db,
       sret = api->SQLExecute(hstmt);
     }
   } else {
-    api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, hstmt);
-    return C_ORM_ERROR_NOT_IMPLEMENTED;
+    rc = C_ORM_ERROR_NOT_IMPLEMENTED;
+    goto cleanup;
   }
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
-    return c_orm_odbc_harvest_diag_free_stmt(db, hstmt, "FREE LOCATOR",
-                                             C_ORM_ERROR_ODBC_DIAG);
+    rc = c_orm_odbc_harvest_diag(db, C_ORM_SQL_HANDLE_STMT, hstmt,
+                                 "FREE LOCATOR", C_ORM_ERROR_ODBC_DIAG);
+    goto cleanup;
   }
+  rc = C_ORM_OK;
 
+cleanup:
   api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, hstmt);
-  return C_ORM_OK;
+  return rc;
 }
 
 /**

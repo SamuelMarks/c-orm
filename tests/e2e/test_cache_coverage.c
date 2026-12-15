@@ -726,12 +726,12 @@ TEST test_cache_all_mutex_and_free_error_branches(void) {
   c_orm_db_t db;
   c_orm_query_t *q1 = NULL;
   c_orm_query_t *q2 = NULL;
-  mock_query_t unmanaged_q;
+  c_orm_query_t *unmanaged_q = NULL;
 
   ASSERT_EQ(C_ORM_OK, setup_mock_db());
   memset(&db, 0, sizeof(db));
   db.vtable = &mock_vtable;
-  unmanaged_q.id = 99;
+  ASSERT_EQ(C_ORM_OK, db.vtable->prepare(&db, "SELECT 99", &unmanaged_q));
 
   /* 0. init failure & lock failure on disable */
   c_orm_mock_cache_init_fail = 1;
@@ -743,15 +743,14 @@ TEST test_cache_all_mutex_and_free_error_branches(void) {
   ASSERT_EQ(C_ORM_OK, c_orm_enable_statement_caching(&db, 2));
   c_orm_mock_cache_lock_fail = 1;
   ASSERT_EQ(C_ORM_ERROR_BUSY, c_orm_prepare_cached(&db, "SELECT 1", &q1));
-  ASSERT_EQ(C_ORM_ERROR_BUSY,
-            c_orm_finalize_cached(&db, (c_orm_query_t *)&unmanaged_q));
+  ASSERT_EQ(C_ORM_ERROR_BUSY, c_orm_finalize_cached(&db, unmanaged_q));
   ASSERT_EQ(C_ORM_ERROR_BUSY, c_orm_disable_statement_caching(&db));
   c_orm_mock_cache_lock_fail = 0;
 
-  /* 2. finalize_cached unlock failure when query is not in cache */
+  /* 2. finalize_cached unlock failure when query is not in cache (still
+   * finalizes unmanaged_q so it is not leaked) */
   c_orm_mock_cache_unlock_fail = 1;
-  ASSERT_EQ(C_ORM_ERROR_BUSY,
-            c_orm_finalize_cached(&db, (c_orm_query_t *)&unmanaged_q));
+  ASSERT_EQ(C_ORM_ERROR_BUSY, c_orm_finalize_cached(&db, unmanaged_q));
   c_orm_mock_cache_unlock_fail = 0;
 
   /* 3. prepare_cached unlock failure on prepare error */

@@ -937,44 +937,32 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_emit_c_source(
 
   rc = cpy_collect_flat_cols(rec->fields, rec->num_fields, "", &cols);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(cols.items);
-    return rc;
+    goto cleanup;
   }
 
   rc = c_orm_string_builder_init(&spec_sb);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(cols.items);
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_string_builder_append(spec_sb, ">>SOURCE FORMAT FREE\n01 ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(spec_sb);
-    c_orm_system_free(cols.items);
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_string_builder_append(spec_sb, rec->record_name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(spec_sb);
-    c_orm_system_free(cols.items);
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_string_builder_append(spec_sb, ".\n");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(spec_sb);
-    c_orm_system_free(cols.items);
-    return rc;
+    goto cleanup;
   }
   rc = cpy_reconstruct_fields(spec_sb, rec->fields, rec->num_fields);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(spec_sb);
-    c_orm_system_free(cols.items);
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_string_builder_get(spec_sb, &spec_str);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(spec_sb);
-    c_orm_system_free(cols.items);
-    return rc;
+    goto cleanup;
   }
 
   fprintf(fp, "/**\n * @file Models.c\n * @brief Generated ISO C89 COBOL "
@@ -997,6 +985,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_emit_c_source(
   rc = cpy_emit_char_array(fp, spec_str);
   fprintf(fp, ";\n\n");
   c_orm_string_builder_free(spec_sb);
+  spec_sb = NULL;
 
   /* init */
   fprintf(fp,
@@ -1374,9 +1363,32 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_emit_c_source(
   fprintf(fp, "  NULL,\n");
   fprintf(fp, "  false, false, 0, 0, { 0 }, NULL, 0\n");
   fprintf(fp, "};\n");
+  {
+    int io_err = (ferror(fp) != 0) + (rc != C_ORM_OK);
+#ifdef C_ORM_TEST_ALLOCATOR
+    if (c_orm_mock_codegen_io_fail == 4) {
+      io_err = 1;
+    }
+#endif
+    if (io_err != 0) {
+      rc = C_ORM_ERROR_IO;
+    }
+  }
 
+cleanup:
+  c_orm_string_builder_free(spec_sb);
   c_orm_system_free(cols.items);
   return rc;
+}
+
+/**
+ * @brief Best-effort removal of a partial copybook-generated file during error
+ * cleanup.
+ * @param filepath Path to the partial output file to unlink.
+ * @return C_ORM_OK on removal or missing file, or IO error code.
+ */
+static c_orm_error_t cpy_codegen_rm_cleanup_free(const char *filepath) {
+  return c_orm_fs_remove(filepath, NULL);
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_copybook_generate_c_files(
@@ -1384,6 +1396,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_generate_c_files(
   char *h_path = NULL;
   char *c_path = NULL;
   FILE *fp = NULL;
+  int h_created = 0;
+  int c_created = 0;
   c_orm_error_t rc;
 
   if (!rec || !rec->c_struct_name || !output_dir) {
@@ -1394,46 +1408,59 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_generate_c_files(
   }
   rc = c_orm_fs_join_path(output_dir, "Models.h", &h_path);
   if (rc != C_ORM_OK) {
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_fs_join_path(output_dir, "Models.c", &c_path);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(h_path);
-    return rc;
+    goto cleanup;
   }
 
   rc = C_ORM_FOPEN(&fp, h_path, "w");
   if (rc != C_ORM_OK) {
-    c_orm_system_free(h_path);
-    c_orm_system_free(c_path);
-    return C_ORM_ERROR_IO;
+    rc = C_ORM_ERROR_IO;
+    goto cleanup;
   }
+  h_created = 1;
   rc = c_orm_copybook_emit_c_header(fp, rec);
-  fclose(fp);
-  fp = NULL;
+  {
+    int f_err = ferror(fp);
+    c_orm_error_t c_rc = c_orm_fclose(fp);
+    int set_io = (((f_err != 0) + (c_rc != C_ORM_OK)) != 0) * (rc == C_ORM_OK);
+    fp = NULL;
+    rc = (c_orm_error_t)((!set_io) * (int)rc + set_io * (int)C_ORM_ERROR_IO);
+  }
   if (rc != C_ORM_OK) {
-    c_orm_system_free(h_path);
-    c_orm_system_free(c_path);
-    return rc;
+    goto cleanup;
   }
 
   rc = C_ORM_FOPEN(&fp, c_path, "w");
   if (rc != C_ORM_OK) {
-    c_orm_system_free(h_path);
-    c_orm_system_free(c_path);
-    return C_ORM_ERROR_IO;
+    rc = C_ORM_ERROR_IO;
+    goto cleanup;
   }
+  c_created = 1;
   rc = c_orm_copybook_emit_c_source(fp, rec, "Models.h");
-  if (rc != C_ORM_OK) {
-    fclose(fp);
-    c_orm_system_free(h_path);
-    c_orm_system_free(c_path);
-    return rc;
+  {
+    int f_err = ferror(fp);
+    c_orm_error_t c_rc = c_orm_fclose(fp);
+    int set_io = (((f_err != 0) + (c_rc != C_ORM_OK)) != 0) * (rc == C_ORM_OK);
+    fp = NULL;
+    rc = (c_orm_error_t)((!set_io) * (int)rc + set_io * (int)C_ORM_ERROR_IO);
   }
-  fclose(fp);
+
+cleanup:
+  c_orm_fclose(fp);
+  if (rc != C_ORM_OK) {
+    if (c_created) {
+      cpy_codegen_rm_cleanup_free(c_path);
+    }
+    if (h_created) {
+      cpy_codegen_rm_cleanup_free(h_path);
+    }
+  }
   c_orm_system_free(h_path);
   c_orm_system_free(c_path);
-  return C_ORM_OK;
+  return rc;
 }
 
 /**
@@ -1885,7 +1912,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_meta_to_copybook_emit(
   rc = (c_orm_error_t)((id_rc != C_ORM_OK) * (int)id_rc +
                        (id_rc == C_ORM_OK) * (int)rc);
   if (rc != C_ORM_OK) {
-    return rc;
+    goto fail;
   }
   if (format == C_ORM_COBOL_FORMAT_FREE) {
     rc = c_orm_string_builder_append(sb, ">>SOURCE FORMAT FREE\n");
@@ -2276,11 +2303,7 @@ c_orm_sql_to_copybook_emit(const char *sql_ddl, c_orm_cobol_format_t format,
 
   rc = c_orm_string_builder_init(&all_sb);
   if (rc != C_ORM_OK) {
-    for (ti = 0; ti < n_tables; ++ti) {
-      sql_table_free(&tables[ti]);
-    }
-    c_orm_system_free(tables);
-    return rc;
+    goto cleanup;
   }
 
   for (ti = 0; ti < n_tables; ++ti) {

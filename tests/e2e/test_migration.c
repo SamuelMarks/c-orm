@@ -564,6 +564,11 @@ TEST test_migration_runner_stubs(void) {
     c_orm_mock_mig_runner_db = &mock_db;
     mock_db.driver_name = NULL;
     ASSERT_EQ(C_ORM_OK, dump_schema(dump_out));
+#ifdef C_ORM_TEST_ALLOCATOR
+    c_orm_mock_fclose_fail = 1;
+    ASSERT_EQ(C_ORM_ERROR_IO, dump_schema("test_dump_fclose_fail.sql"));
+    c_orm_mock_fclose_fail = 0;
+#endif
 
     mock_db.driver_name = "sqlite";
     g_mock_dump_mode = 1;

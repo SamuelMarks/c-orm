@@ -1505,6 +1505,40 @@ TEST test_cli_copybook_and_db2_odbc_branches(void) {
     remove("test_cli_empty.sql");
     remove("test_cli_out.cpy");
     remove("test_cli_out.sql");
+
+#ifdef C_ORM_TEST_ALLOCATOR
+    {
+      c_orm_db_t *fc_db = NULL;
+      ASSERT_EQ(C_ORM_OK, c_orm_sqlite_connect("test_cli_gen_fc.db", &fc_db));
+      ASSERT_EQ(C_ORM_OK,
+                c_orm_execute_raw(fc_db, "CREATE TABLE fc_t (id INT);"));
+      ASSERT_EQ(C_ORM_OK, fc_db->vtable->disconnect(fc_db));
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("missing_dir", NULL));
+      {
+        const char *g_fc[] = {"c-orm-cli",  "generate",           "fc_t",
+                              "--db",       "test_cli_gen_fc.db", "--dir",
+                              "missing_dir"};
+        c_orm_mock_fclose_fail = 1;
+        ASSERT_EQ(C_ORM_ERROR_IO, c_orm_cli_run(7, (char **)(size_t)g_fc));
+        c_orm_mock_fclose_fail = 0;
+      }
+      ASSERT_EQ(C_ORM_OK, c_orm_fs_remove_all("missing_dir", NULL));
+      cli_rm("test_cli_gen_fc.db");
+
+      ASSERT_EQ(C_ORM_OK, C_ORM_FOPEN(&f, "test_cli_fc.sql", "wb"));
+      fputs("CREATE TABLE T (ID INT);\n", f);
+      fclose(f);
+      {
+        const char *q_fc[] = {"c-orm-cli", "sql2cpy", "test_cli_fc.sql",
+                              "test_cli_fc.cpy"};
+        c_orm_mock_fclose_fail = 1;
+        ASSERT_EQ(C_ORM_ERROR_IO, c_orm_cli_run(4, (char **)(size_t)q_fc));
+        c_orm_mock_fclose_fail = 0;
+      }
+      cli_rm("test_cli_fc.sql");
+      cli_rm("test_cli_fc.cpy");
+    }
+#endif
   }
 
   remove("test_cli_in.cpy");

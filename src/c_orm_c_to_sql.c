@@ -200,18 +200,22 @@ static c_orm_error_t sb_finish_into(c_orm_string_builder_t *sb,
                                     char **out_str) {
   const char *raw = NULL;
   c_orm_error_t rc;
+  c_orm_error_t frc;
 
   rc = c_orm_string_builder_get(sb, &raw);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
   rc = C_ORM_STRDUP(raw, out_str);
-  if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+
+cleanup:
+  frc = c_orm_string_builder_free(sb);
+  if ((frc != C_ORM_OK) * (rc == C_ORM_OK)) {
+    c_orm_system_free(*out_str);
+    *out_str = NULL;
+    rc = frc;
   }
-  return c_orm_string_builder_free(sb);
+  return rc;
 }
 
 /**
@@ -1019,20 +1023,21 @@ C_ORM_EXPORT c_orm_error_t cdd_c_get_zos_schema_inspection_query(
       sb, "SELECT NAME, COLTYPE, LENGTH, SCALE, NULLS FROM SYSIBM.SYSCOLUMNS "
           "WHERE TBNAME = ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_append_string_literal(sb, table_name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_string_builder_append(sb, " ORDER BY COLNO ASC;");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
   return sb_finish_into(sb, out_query);
+
+cleanup:
+  c_orm_string_builder_free(sb);
+  return rc;
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_table_meta_to_sql_create_table(
@@ -1381,21 +1386,22 @@ C_ORM_EXPORT c_orm_error_t cdd_c_emit_drop_index(const char *index_name,
 
   rc = c_orm_string_builder_append(sb, "DROP INDEX ");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_string_builder_append(sb, index_name);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_string_builder_append(sb, ";");
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
 
   return sb_finish_into(sb, out_sql);
+
+cleanup:
+  c_orm_string_builder_free(sb);
+  return rc;
 }
 
 C_ORM_EXPORT c_orm_error_t

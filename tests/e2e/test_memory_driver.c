@@ -1409,6 +1409,22 @@ TEST test_memory_exhaustive_coverage(void) {
     mem_free_fail_mask = 1u;
     ASSERT_EQ(C_ORM_ERROR_MEMORY, vt->disconnect(db));
     mem_free_fail_mask = 0;
+
+    /* step(q, NULL) and CREATE TABLE t->name strdup OOM */
+    ASSERT_EQ(C_ORM_OK, c_orm_memory_connect("memory://", &db));
+    ASSERT_EQ(C_ORM_OK, vt->prepare(db, "CREATE TABLE oom_tbl (id INT)", &sq));
+    ASSERT_EQ(C_ORM_ERROR_STEP, vt->step(sq, NULL));
+    for (k = 0;; ++k) {
+      oom_countdown = k;
+      if (vt->step(sq, &has_row) == C_ORM_OK) {
+        oom_countdown = -1;
+        break;
+      }
+      oom_countdown = -1;
+      ASSERT(k < 10);
+    }
+    ASSERT_EQ(C_ORM_OK, vt->finalize(sq));
+    ASSERT_EQ(C_ORM_OK, vt->disconnect(db));
   }
 
   PASS();

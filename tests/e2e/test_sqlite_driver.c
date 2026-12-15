@@ -689,7 +689,12 @@ TEST test_c_orm_sqlite_decimal_and_error_branches(void) {
   ASSERT_EQ(C_ORM_OK, c_orm_sqlite_connect(":memory:", &db));
   {
     c_orm_db_t no_data_db = *db;
+    double zero_db_data[8];
     no_data_db.driver_data = NULL;
+    ASSERT_EQ(C_ORM_ERROR_MEMORY,
+              db->vtable->prepare(&no_data_db, "SELECT 1", &q));
+    memset(zero_db_data, 0, sizeof(zero_db_data));
+    no_data_db.driver_data = zero_db_data;
     ASSERT_EQ(C_ORM_ERROR_MEMORY,
               db->vtable->prepare(&no_data_db, "SELECT 1", &q));
   }

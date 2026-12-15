@@ -3756,6 +3756,33 @@ TEST test_odbc_exhaustive_branches_and_oom(void) {
         c_orm_reset_allocators();
         ASSERT_EQ(C_ORM_OK, vt->disconnect(wdb2));
       }
+
+      /* harvest_diag_free_stmt NULL handle, >32767 bind indices, and ANSI/dec
+       * bind OOM */
+      {
+        c_orm_decimal_t bdec;
+        ASSERT_EQ(C_ORM_ERROR_SQL, c_orm_odbc_harvest_diag_free_stmt(
+                                       db, NULL, "op", C_ORM_ERROR_SQL));
+        ASSERT_EQ(C_ORM_OK, c_orm_decimal_from_str("12.34", &bdec));
+        ASSERT_EQ(C_ORM_OK, vt->prepare(db, "SELECT ?, ?", &tq));
+        ASSERT_EQ(C_ORM_ERROR_BIND, vt->bind_string(tq, 40000, "x"));
+        ASSERT_EQ(C_ORM_ERROR_BIND, c_orm_odbc_bind_wide_param(
+                                        tq, 40000, "x", C_ORM_SQL_WVARCHAR));
+        ASSERT_EQ(C_ORM_ERROR_BIND, vt->bind_blob(tq, 40000, "x", 1));
+        ASSERT_EQ(C_ORM_ERROR_BIND, vt->bind_decimal(tq, 40000, &bdec));
+
+        ASSERT_EQ(C_ORM_OK,
+                  c_orm_set_allocators(oom_malloc, oom_realloc, oom_free));
+        g_oom_countdown = 0;
+        ASSERT_EQ(C_ORM_ERROR_MEMORY, vt->bind_string(tq, 1, "abc"));
+        g_oom_countdown = 1;
+        ASSERT_EQ(C_ORM_ERROR_MEMORY, vt->bind_string(tq, 1, "abc"));
+        g_oom_countdown = 0;
+        ASSERT_EQ(C_ORM_ERROR_MEMORY, vt->bind_decimal(tq, 2, &bdec));
+        g_oom_countdown = -1;
+        ASSERT_EQ(C_ORM_OK, c_orm_reset_allocators());
+        ASSERT_EQ(C_ORM_OK, vt->finalize(tq));
+      }
     }
 #endif
   }

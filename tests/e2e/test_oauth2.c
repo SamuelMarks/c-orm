@@ -347,7 +347,7 @@ TEST test_oauth2_crypto(void) {
     /* Uppercase hex ('A'..'F'), empty "", and invalid hex nibbles */
     ASSERT_EQ(C_ORM_ERROR_CRYPTO, c_orm_oauth2_decrypt_token("", &dec));
     ASSERT_EQ(C_ORM_ERROR_VALIDATION, c_orm_store_token_secure_at(NULL, "x"));
-    enc2[0] = 'A';
+    enc2[0] = (char)('A' + (enc2[0] == 'a'));
     enc2[1] = 'F';
     ASSERT_EQ(C_ORM_ERROR_CRYPTO, c_orm_oauth2_decrypt_token(enc2, &dec));
     ASSERT(dec == NULL);
@@ -1735,6 +1735,24 @@ TEST test_oauth2_mock_driver_coverage(void) {
 
   db->vtable = orig_vt;
   db->vtable->disconnect(db);
+
+#ifdef C_ORM_TEST_ALLOCATOR
+  {
+    c_orm_oauth2_token_t ftok;
+    int fexists = 1;
+    memset(&ftok, 0, sizeof(ftok));
+    ftok.access_token = (char *)(size_t) "acc_fc";
+    ftok.refresh_token = (char *)(size_t) "ref_fc";
+    c_orm_mock_fclose_fail = 1;
+    rc = c_orm_store_token_secure_at(&ftok, "test_oauth2_fclose_fail.dat");
+    c_orm_mock_fclose_fail = 0;
+    ASSERT_EQ(C_ORM_ERROR_IO, rc);
+    ASSERT_EQ(C_ORM_OK,
+              c_orm_fs_exists("test_oauth2_fclose_fail.dat", &fexists));
+    ASSERT_EQ(0, fexists);
+  }
+#endif
+
   PASS();
 }
 

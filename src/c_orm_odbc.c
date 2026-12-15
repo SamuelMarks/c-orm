@@ -960,8 +960,10 @@ static c_orm_error_t odbc_conn_and_db_free(c_orm_db_t *db) {
       conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_DBC, conn->hdbc);
       conn->hdbc = C_ORM_SQL_NULL_HANDLE;
     }
-    conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_ENV, conn->henv);
-    conn->henv = C_ORM_SQL_NULL_HANDLE;
+    if (conn->henv) {
+      conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_ENV, conn->henv);
+      conn->henv = C_ORM_SQL_NULL_HANDLE;
+    }
     conn->magic = 0;
     c_orm_system_free(conn);
   }
@@ -1142,21 +1144,19 @@ odbc_harvest_diag_impl(c_orm_db_t *db, c_orm_sqlsmallint_t handle_type,
     char saved_state[6];
     c_orm_sqlinteger_t saved_native = conn->last_native_error;
     memcpy(saved_state, conn->last_sqlstate, sizeof(saved_state));
-    if (cleanup_mode == 1) {
-      conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, handle);
-    } else if (cleanup_mode >= 2) {
-      odbc_conn_and_db_free(db);
-    }
     if (has_rec1) {
-      return map_sqlstate_to_error(saved_state, saved_native, is_db2,
-                                   fallback_err);
+      rc = map_sqlstate_to_error(saved_state, saved_native, is_db2,
+                                 fallback_err);
+    } else {
+      rc = fallback_err;
     }
-    return fallback_err;
   }
 
 diag_cleanup_err:
   if (cleanup_mode == 1) {
-    conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, handle);
+    if (handle) {
+      conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, handle);
+    }
   } else if (cleanup_mode >= 2) {
     odbc_conn_and_db_free(db);
   }
@@ -1375,6 +1375,13 @@ static c_orm_error_t odbc_disconnect(c_orm_db_t *db) {
 }
 
 /**
+ * @brief Internal infallible statement teardown helper.
+ * @param query Prepared statement handle.
+ * @return C_ORM_OK.
+ */
+static c_orm_error_t odbc_stmt_free(c_orm_query_t *query);
+
+/**
  * @brief Prepares an SQL statement on an ODBC/Db2 connection.
  * @param db Database connection.
  * @param sql Null-terminated UTF-8 SQL statement.
@@ -1403,24 +1410,21 @@ static c_orm_error_t odbc_prepare(c_orm_db_t *db, const char *sql,
   if (rc != C_ORM_OK) {
     return rc;
   }
+  stmt->db = db;
+  stmt->conn = conn;
 
   rc = c_orm_strdup(sql, &stmt->sql_text);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(stmt);
-    return rc;
+    goto cleanup;
   }
 
   sret =
       conn->api->SQLAllocHandle(C_ORM_SQL_HANDLE_STMT, conn->hdbc, &raw_stmt);
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
-    c_orm_system_free(stmt->sql_text);
-    c_orm_system_free(stmt);
-    return c_orm_odbc_harvest_diag(db, C_ORM_SQL_HANDLE_DBC, conn->hdbc,
-                                   "SQLAllocHandle(STMT)", C_ORM_ERROR_SQL);
+    rc = c_orm_odbc_harvest_diag(db, C_ORM_SQL_HANDLE_DBC, conn->hdbc,
+                                 "SQLAllocHandle(STMT)", C_ORM_ERROR_SQL);
+    goto cleanup;
   }
-
-  stmt->db = db;
-  stmt->conn = conn;
   stmt->hstmt = raw_stmt;
 
   if ((conn->prefer_wide || !conn->api->SQLPrepare) && conn->api->SQLPrepareW) {
@@ -1430,18 +1434,12 @@ static c_orm_error_t odbc_prepare(c_orm_db_t *db, const char *sql,
     rc = c_orm_system_malloc((slen + 1) * sizeof(c_orm_sqlwchar_t),
                              (void **)&wsql);
     if (rc != C_ORM_OK) {
-      conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, stmt->hstmt);
-      c_orm_system_free(stmt->sql_text);
-      c_orm_system_free(stmt);
-      return rc;
+      goto cleanup;
     }
     rc = c_orm_utf8_to_utf16(sql, slen, 0, wsql, slen + 1, &wunits);
     if (rc != C_ORM_OK) {
       c_orm_system_free(wsql);
-      conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, stmt->hstmt);
-      c_orm_system_free(stmt->sql_text);
-      c_orm_system_free(stmt);
-      return rc;
+      goto cleanup;
     }
     sret =
         conn->api->SQLPrepareW(stmt->hstmt, wsql, (c_orm_sqlinteger_t)wunits);
@@ -1450,21 +1448,22 @@ static c_orm_error_t odbc_prepare(c_orm_db_t *db, const char *sql,
     sret = conn->api->SQLPrepare(stmt->hstmt, (c_orm_sqlchar_t *)stmt->sql_text,
                                  C_ORM_SQL_NTS);
   } else {
-    conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, stmt->hstmt);
-    c_orm_system_free(stmt->sql_text);
-    c_orm_system_free(stmt);
-    return C_ORM_ERROR_DRIVER_LOAD;
+    rc = C_ORM_ERROR_DRIVER_LOAD;
+    goto cleanup;
   }
 
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
-    c_orm_sqlhandle_t hstmt = stmt->hstmt;
-    c_orm_system_free(stmt->sql_text);
-    c_orm_system_free(stmt);
-    return odbc_harvest_and_free_stmt(db, hstmt, "SQLPrepare", C_ORM_ERROR_SQL);
+    rc = c_orm_odbc_harvest_diag(db, C_ORM_SQL_HANDLE_STMT, stmt->hstmt,
+                                 "SQLPrepare", C_ORM_ERROR_SQL);
+    goto cleanup;
   }
 
   *out_query = (c_orm_query_t *)stmt;
   return C_ORM_OK;
+
+cleanup:
+  odbc_stmt_free((c_orm_query_t *)stmt);
+  return rc;
 }
 
 /**
@@ -1611,6 +1610,8 @@ static c_orm_error_t odbc_bind_string(c_orm_query_t *query, int index,
                                       const char *val) {
   c_orm_odbc_stmt_t *stmt = (c_orm_odbc_stmt_t *)query;
   c_orm_odbc_param_slot_t *slot = NULL;
+  void *new_buf = NULL;
+  size_t wunits = 0;
   c_orm_sqlreturn_t sret;
   c_orm_error_t rc;
   size_t len;
@@ -1621,29 +1622,42 @@ static c_orm_error_t odbc_bind_string(c_orm_query_t *query, int index,
   if (!val) {
     return odbc_bind_null(query, index);
   }
-
-  rc = ensure_param_slot(stmt, index, &slot);
-  if (rc != C_ORM_OK) {
-    return rc;
+  if (index < 1 || index > 32767) {
+    return C_ORM_ERROR_BIND;
   }
 
   len = strlen(val);
   if (stmt->conn->prefer_wide) {
     c_orm_sqlwchar_t *wbuf = NULL;
-    size_t wunits = 0;
-    c_orm_sqlsmallint_t sql_type =
-        len > 4000 ? C_ORM_SQL_WLONGVARCHAR : C_ORM_SQL_WVARCHAR;
     rc = c_orm_system_malloc((len + 1) * sizeof(c_orm_sqlwchar_t),
                              (void **)&wbuf);
     if (rc != C_ORM_OK) {
       return rc;
     }
+    new_buf = wbuf;
     rc = c_orm_utf8_to_utf16(val, len, 0, wbuf, len + 1, &wunits);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(wbuf);
+      goto cleanup;
+    }
+  } else {
+    char *copy = NULL;
+    rc = c_orm_strdup(val, &copy);
+    if (rc != C_ORM_OK) {
       return rc;
     }
-    slot->heap_buf = wbuf;
+    new_buf = copy;
+  }
+
+  rc = ensure_param_slot(stmt, index, &slot);
+  if (rc != C_ORM_OK) {
+    goto cleanup;
+  }
+
+  slot->heap_buf = new_buf;
+  new_buf = NULL;
+  if (stmt->conn->prefer_wide) {
+    c_orm_sqlsmallint_t sql_type =
+        len > 4000 ? C_ORM_SQL_WLONGVARCHAR : C_ORM_SQL_WVARCHAR;
     slot->ind = (c_orm_sqllen_t)(wunits * sizeof(c_orm_sqlwchar_t));
     sret = stmt->conn->api->SQLBindParameter(
         stmt->hstmt, (c_orm_sqlusmallint_t)index, C_ORM_SQL_PARAM_INPUT,
@@ -1651,14 +1665,8 @@ static c_orm_error_t odbc_bind_string(c_orm_query_t *query, int index,
         0, slot->heap_buf,
         (c_orm_sqllen_t)((wunits + 1) * sizeof(c_orm_sqlwchar_t)), &slot->ind);
   } else {
-    char *copy = NULL;
     c_orm_sqlsmallint_t sql_type =
         len > 8000 ? C_ORM_SQL_LONGVARCHAR : C_ORM_SQL_VARCHAR;
-    rc = c_orm_strdup(val, &copy);
-    if (rc != C_ORM_OK) {
-      return rc;
-    }
-    slot->heap_buf = copy;
     slot->ind = (c_orm_sqllen_t)len;
     sret = stmt->conn->api->SQLBindParameter(
         stmt->hstmt, (c_orm_sqlusmallint_t)index, C_ORM_SQL_PARAM_INPUT,
@@ -1675,6 +1683,10 @@ static c_orm_error_t odbc_bind_string(c_orm_query_t *query, int index,
                                    C_ORM_ERROR_BIND);
   }
   return C_ORM_OK;
+
+cleanup:
+  c_orm_system_free(new_buf);
+  return rc;
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_odbc_bind_wide_param(
@@ -1694,10 +1706,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_bind_wide_param(
   if (!utf8_val) {
     return odbc_bind_null(query, index);
   }
-
-  rc = ensure_param_slot(stmt, index, &slot);
-  if (rc != C_ORM_OK) {
-    return rc;
+  if (index < 1 || index > 32767) {
+    return C_ORM_ERROR_BIND;
   }
 
   len = strlen(utf8_val);
@@ -1708,10 +1718,16 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_bind_wide_param(
   }
   rc = c_orm_utf8_to_utf16(utf8_val, len, 0, wbuf, len + 1, &wunits);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(wbuf);
-    return rc;
+    goto cleanup;
   }
+
+  rc = ensure_param_slot(stmt, index, &slot);
+  if (rc != C_ORM_OK) {
+    goto cleanup;
+  }
+
   slot->heap_buf = wbuf;
+  wbuf = NULL;
   slot->ind = (c_orm_sqllen_t)(wunits * sizeof(c_orm_sqlwchar_t));
   sret = stmt->conn->api->SQLBindParameter(
       stmt->hstmt, (c_orm_sqlusmallint_t)index, C_ORM_SQL_PARAM_INPUT,
@@ -1726,6 +1742,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_bind_wide_param(
                                    "SQLBindParameter(wide)", C_ORM_ERROR_BIND);
   }
   return C_ORM_OK;
+
+cleanup:
+  c_orm_system_free(wbuf);
+  return rc;
 }
 
 /**
@@ -1754,11 +1774,10 @@ static c_orm_error_t odbc_bind_blob(c_orm_query_t *query, int index,
     }
     return odbc_bind_null(query, index);
   }
-
-  rc = ensure_param_slot(stmt, index, &slot);
-  if (rc != C_ORM_OK) {
-    return rc;
+  if (index < 1 || index > 32767) {
+    return C_ORM_ERROR_BIND;
   }
+
   rc = c_orm_system_malloc(size > 0 ? size : 1, (void **)&copy);
   if (rc != C_ORM_OK) {
     return rc;
@@ -1767,6 +1786,12 @@ static c_orm_error_t odbc_bind_blob(c_orm_query_t *query, int index,
     memcpy(copy, val, size);
   } else {
     copy[0] = 0;
+  }
+
+  rc = ensure_param_slot(stmt, index, &slot);
+  if (rc != C_ORM_OK) {
+    c_orm_system_free(copy);
+    return rc;
   }
   slot->heap_buf = copy;
   slot->ind = (c_orm_sqllen_t)size;
@@ -1810,6 +1835,7 @@ static c_orm_error_t odbc_bind_decimal(c_orm_query_t *query, int index,
   unsigned char prec = 0;
   signed char scale = 0;
   unsigned char odbc_sign = 1;
+  c_orm_sql_numeric_struct_t num_tmp;
 
   if (!stmt) {
     return C_ORM_ERROR_BIND;
@@ -1817,20 +1843,26 @@ static c_orm_error_t odbc_bind_decimal(c_orm_query_t *query, int index,
   if (!val) {
     return odbc_bind_null(query, index);
   }
+  if (index < 1 || index > 32767) {
+    return C_ORM_ERROR_BIND;
+  }
+
+  memset(&num_tmp, 0, sizeof(num_tmp));
+  rc = c_orm_decimal_to_odbc_numeric(val, num_tmp.val, &prec, &scale,
+                                     &odbc_sign);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
+  num_tmp.precision = prec;
+  num_tmp.scale = scale;
+  num_tmp.sign = odbc_sign;
 
   rc = ensure_param_slot(stmt, index, &slot);
   if (rc != C_ORM_OK) {
     return rc;
   }
 
-  rc = c_orm_decimal_to_odbc_numeric(val, slot->num_val.val, &prec, &scale,
-                                     &odbc_sign);
-  if (rc != C_ORM_OK) {
-    return rc;
-  }
-  slot->num_val.precision = prec;
-  slot->num_val.scale = scale;
-  slot->num_val.sign = odbc_sign;
+  slot->num_val = num_tmp;
   slot->ind = (c_orm_sqllen_t)sizeof(c_orm_sql_numeric_struct_t);
 
   sret = stmt->conn->api->SQLBindParameter(
@@ -1898,9 +1930,9 @@ static c_orm_error_t describe_result_columns(c_orm_odbc_stmt_t *stmt) {
     stmt->cols = grown;
     stmt->col_cap = (int)ncols;
   }
-  stmt->num_cols = (int)ncols;
+  stmt->num_cols = 0;
 
-  for (i = 0; i < stmt->num_cols; i++) {
+  for (i = 0; i < (int)ncols; i++) {
     c_orm_odbc_col_slot_t *col = &stmt->cols[i];
     c_orm_sqlsmallint_t name_len = 0;
 
@@ -1948,6 +1980,7 @@ static c_orm_error_t describe_result_columns(c_orm_odbc_stmt_t *stmt) {
       }
     }
   }
+  stmt->num_cols = (int)ncols;
   return C_ORM_OK;
 }
 
@@ -2265,8 +2298,7 @@ static c_orm_error_t fetch_stream_wide(c_orm_odbc_stmt_t *stmt, int col_idx) {
       rc = c_orm_system_realloc(wheap, wcap_units * sizeof(c_orm_sqlwchar_t),
                                 (void **)&wgrown);
       if (rc != C_ORM_OK) {
-        c_orm_system_free(wheap);
-        return rc;
+        goto cleanup;
       }
       wheap = wgrown;
     }
@@ -2280,10 +2312,9 @@ static c_orm_error_t fetch_stream_wide(c_orm_odbc_stmt_t *stmt, int col_idx) {
       break;
     }
     if (!C_ORM_SQL_SUCCEEDED(sret)) {
-      c_orm_system_free(wheap);
-      return c_orm_odbc_harvest_diag(stmt->db, C_ORM_SQL_HANDLE_STMT,
-                                     stmt->hstmt, "SQLGetData(WCHAR chunk)",
-                                     C_ORM_ERROR_STEP);
+      rc = c_orm_odbc_harvest_diag(stmt->db, C_ORM_SQL_HANDLE_STMT, stmt->hstmt,
+                                   "SQLGetData(WCHAR chunk)", C_ORM_ERROR_STEP);
+      goto cleanup;
     }
     got_units = (sret == C_ORM_SQL_SUCCESS_WITH_INFO)
                     ? (avail_units - 1U)
@@ -2296,21 +2327,22 @@ static c_orm_error_t fetch_stream_wide(c_orm_odbc_stmt_t *stmt, int col_idx) {
     size_t utf8_len = 0;
     rc = ensure_col_heap(col, utf8_cap);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(wheap);
-      return rc;
+      goto cleanup;
     }
     rc = c_orm_utf16_to_utf8(wheap, wunits_total, 0, (char *)col->heap_buf,
                              col->heap_cap, &utf8_len);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(wheap);
-      return rc;
+      goto cleanup;
     }
-    c_orm_system_free(wheap);
     col->used_heap = 1;
     col->byte_len = utf8_len;
     col->fetched_kind = ODBC_CELL_BYTES;
+    rc = C_ORM_OK;
   }
-  return C_ORM_OK;
+
+cleanup:
+  c_orm_system_free(wheap);
+  return rc;
 }
 
 /**
@@ -2363,10 +2395,11 @@ static c_orm_error_t fetch_single_col(c_orm_odbc_stmt_t *stmt, int col_idx) {
       if (rc != C_ORM_OK) {
         return rc;
       }
-      col->has_dec = 1;
-      col->fetched_kind = ODBC_CELL_BYTES;
-      return c_orm_decimal_to_str(&col->dec_val, (char *)col->inline_buf,
-                                  sizeof(col->inline_buf), &col->byte_len);
+      rc = c_orm_decimal_to_str(&col->dec_val, (char *)col->inline_buf,
+                                sizeof(col->inline_buf), &col->byte_len);
+      col->has_dec = (int)(rc == C_ORM_OK);
+      col->fetched_kind = (int)(rc == C_ORM_OK) * (int)ODBC_CELL_BYTES;
+      return rc;
     }
     /* Fall through to SQL_C_CHAR if driver lacks SQL_C_NUMERIC */
   }
@@ -2721,8 +2754,10 @@ static c_orm_error_t odbc_stmt_free(c_orm_query_t *query) {
   if (!stmt) {
     return C_ORM_OK;
   }
-  stmt->conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, stmt->hstmt);
-  stmt->hstmt = C_ORM_SQL_NULL_HANDLE;
+  if (stmt->hstmt) {
+    stmt->conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, stmt->hstmt);
+    stmt->hstmt = C_ORM_SQL_NULL_HANDLE;
+  }
   odbc_stmt_params_free(stmt);
   for (pi = 0; pi < stmt->param_cap; pi++) {
     c_orm_system_free(stmt->params[pi]);
@@ -2816,33 +2851,28 @@ static c_orm_error_t odbc_get_last_insert_rowid(c_orm_db_t *db,
   *out_id = 0;
   qrc = odbc_prepare(db, "SELECT @@IDENTITY", &q);
   if (qrc != C_ORM_OK) {
-    if (qrc == C_ORM_ERROR_MEMORY) {
-      return qrc;
-    }
-    return C_ORM_OK;
+    return (qrc == C_ORM_ERROR_MEMORY) ? qrc : C_ORM_OK;
   }
   qrc = odbc_step(q, &has_row);
   if (qrc != C_ORM_OK) {
-    odbc_stmt_free(q);
-    if (qrc == C_ORM_ERROR_MEMORY) {
-      return qrc;
-    }
-    return C_ORM_OK;
+    goto cleanup;
   }
   if (has_row) {
     qrc = odbc_is_null(q, 0, &is_null);
     if (qrc != C_ORM_OK) {
-      odbc_stmt_free(q);
-      if (qrc == C_ORM_ERROR_MEMORY) {
-        return qrc;
-      }
-      return C_ORM_OK;
+      goto cleanup;
     }
-    if (!is_null && odbc_get_int64(q, 0, &val) == C_ORM_OK) {
-      *out_id = val;
+    if (!is_null) {
+      qrc = odbc_get_int64(q, 0, &val);
+      if (qrc == C_ORM_OK) {
+        *out_id = val;
+      }
     }
   }
-  return odbc_stmt_free(q);
+
+cleanup:
+  odbc_stmt_free(q);
+  return (qrc == C_ORM_ERROR_MEMORY) ? qrc : C_ORM_OK;
 }
 
 /**
@@ -2951,8 +2981,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_connect_raw(
   }
   rc = c_orm_system_calloc(1, sizeof(c_orm_odbc_conn_t), (void **)&conn);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(db);
-    return rc;
+    goto connect_fail;
   }
 
   conn->magic = C_ORM_ODBC_CONN_MAGIC;
@@ -2960,23 +2989,20 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_connect_raw(
   conn->prefer_wide = prefer_wide ? 1 : 0;
   conn->base_autocommit = autocommit ? 1 : 0;
   conn->in_tx = 0;
-  rc = C_ORM_STRCPY(conn->last_sqlstate, sizeof(conn->last_sqlstate), "00000");
-  if (rc != C_ORM_OK) {
-    c_orm_system_free(conn);
-    c_orm_system_free(db);
-    return rc;
-  }
-
   db->vtable = vtable_override ? vtable_override : &g_odbc_vtable;
   db->driver_data = conn;
   db->driver_name = driver_name;
 
+  rc = C_ORM_STRCPY(conn->last_sqlstate, sizeof(conn->last_sqlstate), "00000");
+  if (rc != C_ORM_OK) {
+    goto connect_fail;
+  }
+
   sret =
       api->SQLAllocHandle(C_ORM_SQL_HANDLE_ENV, C_ORM_SQL_NULL_HANDLE, &henv);
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
-    c_orm_system_free(conn);
-    c_orm_system_free(db);
-    return C_ORM_ERROR_CONNECTION;
+    rc = C_ORM_ERROR_CONNECTION;
+    goto connect_fail;
   }
   conn->henv = henv;
 
@@ -3282,20 +3308,18 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_list_tables(c_orm_db_t *db,
     if (schema_pattern) {
       rc = c_orm_strdup(schema_pattern, &schema_mut);
       if (rc != C_ORM_OK) {
-        conn->api->SQLFreeHandle(C_ORM_SQL_HANDLE_STMT, hstmt);
-        return rc;
+        goto tables_err;
       }
     }
     sret = conn->api->SQLTables(hstmt, NULL, 0, (c_orm_sqlchar_t *)schema_mut,
                                 schema_mut ? C_ORM_SQL_NTS : 0, NULL, 0,
                                 table_type_buf, C_ORM_SQL_NTS);
-    if (schema_mut) {
-      c_orm_system_free(schema_mut);
-    }
+    c_orm_system_free(schema_mut);
   }
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
-    return odbc_harvest_and_free_stmt(db, hstmt, "SQLTables",
-                                      C_ORM_ERROR_ODBC_DIAG);
+    rc = c_orm_odbc_harvest_diag(db, C_ORM_SQL_HANDLE_STMT, hstmt, "SQLTables",
+                                 C_ORM_ERROR_ODBC_DIAG);
+    goto tables_err;
   }
 
   for (;;) {
@@ -3306,9 +3330,10 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_list_tables(c_orm_db_t *db,
       break;
     }
     if (!C_ORM_SQL_SUCCEEDED(sret)) {
-      odbc_string_list_free(list, count);
-      return odbc_harvest_and_free_stmt(db, hstmt, "SQLFetch(SQLTables)",
-                                        C_ORM_ERROR_ODBC_DIAG);
+      rc =
+          c_orm_odbc_harvest_diag(db, C_ORM_SQL_HANDLE_STMT, hstmt,
+                                  "SQLFetch(SQLTables)", C_ORM_ERROR_ODBC_DIAG);
+      goto tables_err;
     }
     memset(tname, 0, sizeof(tname));
     /* ODBC SQLTables column 3 is TABLE_NAME */
@@ -3413,7 +3438,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_list_columns(
       (c_orm_sqlsmallint_t)(schema_name ? C_ORM_SQL_NTS : 0),
       (c_orm_sqlchar_t *)(size_t)table_name, C_ORM_SQL_NTS, NULL, 0);
   if (!C_ORM_SQL_SUCCEEDED(sret)) {
-    return odbc_harvest_and_free_stmt(db, hstmt, "SQLColumns", C_ORM_ERROR_SQL);
+    rc = c_orm_odbc_harvest_diag(db, C_ORM_SQL_HANDLE_STMT, hstmt, "SQLColumns",
+                                 C_ORM_ERROR_SQL);
+    goto cols_err;
   }
 
   for (;;) {
@@ -3429,9 +3456,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_odbc_list_columns(
       break;
     }
     if (!C_ORM_SQL_SUCCEEDED(sret)) {
-      odbc_column_list_free(list, count);
-      return odbc_harvest_and_free_stmt(db, hstmt, "SQLFetch(SQLColumns)",
-                                        C_ORM_ERROR_STEP);
+      rc = c_orm_odbc_harvest_diag(db, C_ORM_SQL_HANDLE_STMT, hstmt,
+                                   "SQLFetch(SQLColumns)", C_ORM_ERROR_STEP);
+      goto cols_err;
     }
 
     cname[0] = '\0';

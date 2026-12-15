@@ -634,68 +634,57 @@ C_ORM_EXPORT c_orm_error_t c_orm_postgres_connect(const char *url,
 #endif
 
   db = NULL;
+  data = NULL;
   rc = c_orm_system_calloc(1, sizeof(c_orm_db_t), (void **)&db);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("postgres_connect: OOM db");
-    return rc;
+    goto cleanup;
   }
 
-  data = NULL;
   rc = c_orm_system_calloc(1, sizeof(struct postgres_db_data), (void **)&data);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("postgres_connect: OOM data");
-    c_orm_system_free(db);
-    return rc;
+    goto cleanup;
   }
 
   db->driver_data = data;
   data->conn = PQconnectdb(url);
   if (PQstatus(data->conn) != CONNECTION_OK) {
-    c_orm_error_t frc1;
-    c_orm_error_t frc2;
+    c_orm_error_t err_rc;
     LOG_DEBUG("postgres_connect: connection failed");
-    rc = set_error(db, PQerrorMessage(data->conn));
-    if (rc != C_ORM_OK) {
-      PQfinish(data->conn);
-      c_orm_system_free(data);
-      c_orm_system_free(db);
-      return rc;
-    }
-    PQfinish(data->conn);
-    frc1 = c_orm_system_free(data);
-    if (frc1 != C_ORM_OK) {
-      c_orm_system_free(db);
-      return frc1;
-    }
-    frc2 = c_orm_system_free(db);
-    if (frc2 != C_ORM_OK) {
-      return frc2;
-    }
-    return C_ORM_ERROR_CONNECTION;
+    err_rc = set_error(db, PQerrorMessage(data->conn));
+    rc = (err_rc != C_ORM_OK) ? err_rc : C_ORM_ERROR_CONNECTION;
+    goto cleanup;
   }
 
   rc = c_orm_postgres_get_vtable(&db->vtable);
   if (rc != C_ORM_OK) {
-    c_orm_error_t frc1;
-    c_orm_error_t frc2;
     LOG_DEBUG("postgres_connect: vtable failed");
-    PQfinish(data->conn);
-    frc1 = c_orm_system_free(data);
-    if (frc1 != C_ORM_OK) {
-      c_orm_system_free(db);
-      return frc1;
-    }
-    frc2 = c_orm_system_free(db);
-    if (frc2 != C_ORM_OK) {
-      return frc2;
-    }
-    return rc;
+    goto cleanup;
   }
   db->driver_name = "postgres";
   *out_db = db;
 
   LOG_DEBUG("postgres_connect: exit");
   return C_ORM_OK;
+
+cleanup: {
+  c_orm_error_t frc1;
+  c_orm_error_t frc2;
+  if (data && data->conn) {
+    PQfinish(data->conn);
+    data->conn = NULL;
+  }
+  frc1 = c_orm_system_free(data);
+  frc2 = c_orm_system_free(db);
+  if (frc1 != C_ORM_OK) {
+    return frc1;
+  }
+  if (frc2 != C_ORM_OK) {
+    return frc2;
+  }
+  return rc;
+}
 }
 
 /**
@@ -758,10 +747,11 @@ static c_orm_error_t postgres_prepare(c_orm_db_t *db, const char *sql,
                                       c_orm_query_t **out_query) {
   c_orm_error_t rc;
   struct postgres_db_data *db_data;
-  struct postgres_query_data *q_data;
-  postgres_stmt_t *stmt;
+  struct postgres_query_data *q_data = NULL;
+  postgres_stmt_t *stmt = NULL;
   char *new_sql = NULL;
   int param_count = 0;
+  int server_prepared = 0;
   char stmt_name[64];
   PGresult *res;
 
@@ -773,6 +763,10 @@ static c_orm_error_t postgres_prepare(c_orm_db_t *db, const char *sql,
   }
   *out_query = NULL;
   db_data = (struct postgres_db_data *)db->driver_data;
+  if (!db_data || !db_data->conn) {
+    LOG_DEBUG("postgres_prepare: invalid db_data");
+    return C_ORM_ERROR_MEMORY;
+  }
 
   if (db->log_cb) {
     rc = db->log_cb(sql, db->log_user_data);
@@ -784,33 +778,25 @@ static c_orm_error_t postgres_prepare(c_orm_db_t *db, const char *sql,
   rc = c_orm_postgres_rewrite_query(sql, &param_count, &new_sql);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("postgres_prepare: rewrite OOM");
-    return rc;
+    goto cleanup;
   }
 
-  stmt = NULL;
   rc = c_orm_system_calloc(1, sizeof(postgres_stmt_t), (void **)&stmt);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("postgres_prepare: OOM stmt");
-    c_orm_system_free(new_sql);
-    return rc;
+    goto cleanup;
   }
 
-  q_data = NULL;
   rc = c_orm_system_calloc(1, sizeof(struct postgres_query_data),
                            (void **)&q_data);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("postgres_prepare: OOM q_data");
-    c_orm_system_free(stmt);
-    c_orm_system_free(new_sql);
-    return rc;
+    goto cleanup;
   }
 
   rc = generate_stmt_name(db_data, stmt_name, sizeof(stmt_name));
   if (rc != C_ORM_OK) {
-    c_orm_system_free(q_data);
-    c_orm_system_free(stmt);
-    c_orm_system_free(new_sql);
-    return rc;
+    goto cleanup;
   }
 
   res = PQprepare(db_data->conn, stmt_name, new_sql, param_count, NULL);
@@ -818,20 +804,12 @@ static c_orm_error_t postgres_prepare(c_orm_db_t *db, const char *sql,
     c_orm_error_t err_rc;
     LOG_DEBUG("postgres_prepare: prepare failed");
     err_rc = set_error(db, PQerrorMessage(db_data->conn));
-    if (err_rc != C_ORM_OK) {
-      PQclear(res);
-      c_orm_system_free(q_data);
-      c_orm_system_free(stmt);
-      c_orm_system_free(new_sql);
-      return err_rc;
-    }
     PQclear(res);
-    c_orm_system_free(q_data);
-    c_orm_system_free(stmt);
-    c_orm_system_free(new_sql);
-    return C_ORM_ERROR_SQL;
+    rc = (err_rc != C_ORM_OK) ? err_rc : C_ORM_ERROR_SQL;
+    goto cleanup;
   }
   PQclear(res);
+  server_prepared = 1;
 
   q_data->db = db;
   q_data->query_string = new_sql;
@@ -839,7 +817,7 @@ static c_orm_error_t postgres_prepare(c_orm_db_t *db, const char *sql,
   q_data->stmt_name = NULL;
   rc = c_orm_strdup(stmt_name, &q_data->stmt_name);
   if (rc != C_ORM_OK) {
-    goto cleanup_server_stmt;
+    goto cleanup;
   }
 
   q_data->param_count = param_count;
@@ -847,17 +825,17 @@ static c_orm_error_t postgres_prepare(c_orm_db_t *db, const char *sql,
     rc = c_orm_system_calloc((size_t)param_count, sizeof(char *),
                              (void **)&q_data->param_values);
     if (rc != C_ORM_OK) {
-      goto cleanup_server_stmt;
+      goto cleanup;
     }
     rc = c_orm_system_calloc((size_t)param_count, sizeof(int),
                              (void **)&q_data->param_lengths);
     if (rc != C_ORM_OK) {
-      goto cleanup_server_stmt;
+      goto cleanup;
     }
     rc = c_orm_system_calloc((size_t)param_count, sizeof(int),
                              (void **)&q_data->param_formats);
     if (rc != C_ORM_OK) {
-      goto cleanup_server_stmt;
+      goto cleanup;
     }
   }
 
@@ -871,25 +849,28 @@ static c_orm_error_t postgres_prepare(c_orm_db_t *db, const char *sql,
   LOG_DEBUG("postgres_prepare: exit");
   return C_ORM_OK;
 
-cleanup_server_stmt: {
-  char dealloc_sql[128];
-  PGresult *dres = NULL;
-  if (C_ORM_SPRINTF(dealloc_sql, sizeof(dealloc_sql), "DEALLOCATE %s",
-                    stmt_name) == C_ORM_OK) {
-    dres = PQexec(db_data->conn, dealloc_sql);
+cleanup:
+  if (server_prepared) {
+    char dealloc_sql[128];
+    PGresult *dres = NULL;
+    if (C_ORM_SPRINTF(dealloc_sql, sizeof(dealloc_sql), "DEALLOCATE %s",
+                      stmt_name) == C_ORM_OK) {
+      dres = PQexec(db_data->conn, dealloc_sql);
+    }
+    if (dres) {
+      PQclear(dres);
+    }
   }
-  if (dres) {
-    PQclear(dres);
+  if (q_data) {
+    c_orm_system_free(q_data->param_values);
+    c_orm_system_free(q_data->param_lengths);
+    c_orm_system_free(q_data->param_formats);
+    c_orm_system_free(q_data->stmt_name);
+    c_orm_system_free(q_data);
   }
-  c_orm_system_free(q_data->param_values);
-  c_orm_system_free(q_data->param_lengths);
-  c_orm_system_free(q_data->param_formats);
-  c_orm_system_free(q_data->stmt_name);
-  c_orm_system_free(q_data);
   c_orm_system_free(stmt);
   c_orm_system_free(new_sql);
   return rc;
-}
 }
 
 /**
@@ -1079,6 +1060,7 @@ static c_orm_error_t postgres_step(c_orm_query_t *query, int *out_has_row) {
   postgres_stmt_t *stmt = (postgres_stmt_t *)query;
   struct postgres_query_data *q_data;
   struct postgres_db_data *db_data;
+  c_orm_error_t step_rc = C_ORM_OK;
   double elapsed = 0.0;
 #if defined(_WIN32) || defined(_WIN64)
   PG_LARGE_INTEGER start_t;
@@ -1135,19 +1117,13 @@ static c_orm_error_t postgres_step(c_orm_query_t *query, int *out_has_row) {
               log_msg, sizeof(log_msg), "SLOW QUERY (%.2fms): %.440s", elapsed,
               q_data->stmt_name ? q_data->stmt_name : "");
           if (lrc != C_ORM_OK) {
-            if (q_data->res) {
-              PQclear(q_data->res);
-              q_data->res = NULL;
-            }
-            return lrc;
+            step_rc = lrc;
+            goto cleanup_err;
           }
           lrc = q_data->db->log_cb(log_msg, q_data->db->log_user_data);
           if (lrc != C_ORM_OK) {
-            if (q_data->res) {
-              PQclear(q_data->res);
-              q_data->res = NULL;
-            }
-            return lrc;
+            step_rc = lrc;
+            goto cleanup_err;
           }
         }
       }
@@ -1157,14 +1133,8 @@ static c_orm_error_t postgres_step(c_orm_query_t *query, int *out_has_row) {
         PQresultStatus(q_data->res) != PGRES_COMMAND_OK) {
       c_orm_error_t err_rc =
           set_error(q_data->db, PQerrorMessage(db_data->conn));
-      if (err_rc != C_ORM_OK) {
-        PQclear(q_data->res);
-        q_data->res = NULL;
-        return err_rc;
-      }
-      PQclear(q_data->res);
-      q_data->res = NULL;
-      return C_ORM_ERROR_STEP;
+      step_rc = (err_rc != C_ORM_OK) ? err_rc : C_ORM_ERROR_STEP;
+      goto cleanup_err;
     }
 
     q_data->row_count = PQntuples(q_data->res);
@@ -1175,6 +1145,13 @@ static c_orm_error_t postgres_step(c_orm_query_t *query, int *out_has_row) {
 
   *out_has_row = (q_data->current_row < q_data->row_count) ? 1 : 0;
   return C_ORM_OK;
+
+cleanup_err:
+  if (q_data->res) {
+    PQclear(q_data->res);
+    q_data->res = NULL;
+  }
+  return step_rc;
 }
 
 /**
@@ -1679,9 +1656,18 @@ C_ORM_EXPORT c_orm_error_t c_orm_postgres_lo_create(c_orm_db_t *db,
   struct postgres_db_data *data;
   Oid oid;
 
-  if (!db || !db->driver_data || !out_oid) {
+  if (!out_oid) {
     return C_ORM_ERROR_MEMORY;
   }
+  *out_oid = 0U;
+  if (!db || !db->driver_data) {
+    return C_ORM_ERROR_MEMORY;
+  }
+#ifdef C_ORM_POSTGRESQL_DYNAMIC
+  if (!dyn_lo_creat) {
+    return C_ORM_ERROR_NOT_IMPLEMENTED;
+  }
+#endif
   data = (struct postgres_db_data *)db->driver_data;
   oid = lo_creat(data->conn, INV_READ | INV_WRITE);
   if (oid == InvalidOid) {
@@ -1705,9 +1691,18 @@ C_ORM_EXPORT c_orm_error_t c_orm_postgres_lo_open(c_orm_db_t *db,
   struct postgres_db_data *data;
   int fd;
 
-  if (!db || !db->driver_data || !out_fd) {
+  if (!out_fd) {
     return C_ORM_ERROR_MEMORY;
   }
+  *out_fd = NULL;
+  if (!db || !db->driver_data) {
+    return C_ORM_ERROR_MEMORY;
+  }
+#ifdef C_ORM_POSTGRESQL_DYNAMIC
+  if (!dyn_lo_open) {
+    return C_ORM_ERROR_NOT_IMPLEMENTED;
+  }
+#endif
   data = (struct postgres_db_data *)db->driver_data;
   fd = lo_open(data->conn, (Oid)oid, mode);
   if (fd < 0) {
@@ -1732,9 +1727,18 @@ C_ORM_EXPORT c_orm_error_t c_orm_postgres_lo_read(c_orm_db_t *db, void *fd,
   struct postgres_db_data *data;
   int bytes_read;
 
-  if (!db || !db->driver_data || !buffer || !out_read) {
+  if (!out_read) {
     return C_ORM_ERROR_MEMORY;
   }
+  *out_read = 0U;
+  if (!db || !db->driver_data || !buffer) {
+    return C_ORM_ERROR_MEMORY;
+  }
+#ifdef C_ORM_POSTGRESQL_DYNAMIC
+  if (!dyn_lo_read) {
+    return C_ORM_ERROR_NOT_IMPLEMENTED;
+  }
+#endif
   data = (struct postgres_db_data *)db->driver_data;
   bytes_read = lo_read(data->conn, (int)(intptr_t)fd, (char *)buffer, len);
   if (bytes_read < 0) {
@@ -1760,9 +1764,18 @@ C_ORM_EXPORT c_orm_error_t c_orm_postgres_lo_write(c_orm_db_t *db, void *fd,
   struct postgres_db_data *data;
   int bytes_written;
 
-  if (!db || !db->driver_data || !buffer || !out_written) {
+  if (!out_written) {
     return C_ORM_ERROR_MEMORY;
   }
+  *out_written = 0U;
+  if (!db || !db->driver_data || !buffer) {
+    return C_ORM_ERROR_MEMORY;
+  }
+#ifdef C_ORM_POSTGRESQL_DYNAMIC
+  if (!dyn_lo_write) {
+    return C_ORM_ERROR_NOT_IMPLEMENTED;
+  }
+#endif
   data = (struct postgres_db_data *)db->driver_data;
   bytes_written =
       lo_write(data->conn, (int)(intptr_t)fd, (const char *)buffer, len);
@@ -1786,6 +1799,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_postgres_lo_close(c_orm_db_t *db, void *fd) {
   if (!db || !db->driver_data) {
     return C_ORM_ERROR_MEMORY;
   }
+#ifdef C_ORM_POSTGRESQL_DYNAMIC
+  if (!dyn_lo_close) {
+    return C_ORM_ERROR_NOT_IMPLEMENTED;
+  }
+#endif
   data = (struct postgres_db_data *)db->driver_data;
   close_rc = lo_close(data->conn, (int)(intptr_t)fd);
   if (close_rc < 0) {

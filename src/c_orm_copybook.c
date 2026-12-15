@@ -422,8 +422,7 @@ static c_orm_error_t cpy_replace_all(const char *src, const char *from_ptr,
         memcmp(src + pos, from_ptr, from_len) == 0) {
       rc = cpy_sb_append_n(sb, to_ptr, to_len);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup;
       }
       pos += from_len;
     } else {
@@ -434,24 +433,20 @@ static c_orm_error_t cpy_replace_all(const char *src, const char *from_ptr,
       }
       rc = cpy_sb_append_n(sb, src + pos, next - pos);
       if (rc != C_ORM_OK) {
-        c_orm_string_builder_free(sb);
-        return rc;
+        goto cleanup;
       }
       pos = next;
     }
   }
   rc = c_orm_string_builder_get(sb, &s_view);
   if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
+    goto cleanup;
   }
   rc = c_orm_strdup(s_view, out_res);
-  if (rc != C_ORM_OK) {
-    c_orm_string_builder_free(sb);
-    return rc;
-  }
+
+cleanup:
   c_orm_string_builder_free(sb);
-  return C_ORM_OK;
+  return rc;
 }
 
 /**
@@ -944,15 +939,8 @@ static c_orm_error_t cpy_extract_exec_sql(const char *src,
           body_end++;
         }
         if (!found_end) {
-          c_orm_string_builder_free(sb);
-          c_orm_system_free(*out_schema);
-          *out_schema = NULL;
-          if (*out_sql_tbl) {
-            sql_table_free(*out_sql_tbl);
-            c_orm_system_free(*out_sql_tbl);
-            *out_sql_tbl = NULL;
-          }
-          return C_ORM_ERROR_COPYBOOK_SYNTAX;
+          rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+          goto sb_fail;
         }
 
         /* Inspect body for DECLARE [schema.]table TABLE (...) */
@@ -1728,8 +1716,7 @@ static c_orm_error_t cpy_parse_condition_88(const cpy_tok_vec_t *vec,
   }
   rc = cpy_normalize_c_name(cond.cobol_name, &cond.c_name);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(cond.cobol_name);
-    return rc;
+    goto fail;
   }
   pos++;
 
@@ -1739,9 +1726,8 @@ static c_orm_error_t cpy_parse_condition_88(const cpy_tok_vec_t *vec,
       pos++;
     }
   } else {
-    c_orm_system_free(cond.cobol_name);
-    c_orm_system_free(cond.c_name);
-    return C_ORM_ERROR_COPYBOOK_SYNTAX;
+    rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+    goto fail;
   }
 
   while (pos < vec->count && vec->items[pos].kind != CPY_TOK_DOT) {
@@ -1911,65 +1897,58 @@ static c_orm_error_t cpy_parse_field_entry(const cpy_tok_vec_t *vec,
     rc = C_ORM_SPRINTF(fbuf, sizeof(fbuf), "filler_" C_ORM_FMT_SIZE_T,
                        C_ORM_CAST_SIZE_T(*filler_seq));
     if (rc != C_ORM_OK) {
-      cpy_field_contents_free(out_field);
-      return rc;
+      goto cleanup;
     }
     rc = c_orm_strdup(fbuf, &out_field->c_name);
     if (rc != C_ORM_OK) {
-      cpy_field_contents_free(out_field);
-      return rc;
+      goto cleanup;
     }
     rc = cpy_normalize_sql_name(fbuf, &out_field->sql_name);
     if (rc != C_ORM_OK) {
-      cpy_field_contents_free(out_field);
-      return rc;
+      goto cleanup;
     }
   } else {
     rc = cpy_normalize_c_name(out_field->cobol_name, &out_field->c_name);
     if (rc != C_ORM_OK) {
-      cpy_field_contents_free(out_field);
-      return rc;
+      goto cleanup;
     }
     rc = cpy_normalize_sql_name(out_field->cobol_name, &out_field->sql_name);
     if (rc != C_ORM_OK) {
-      cpy_field_contents_free(out_field);
-      return rc;
+      goto cleanup;
     }
   }
 
   /* Level 66 RENAMES <from> [THRU|THROUGH <thru>]. */
   if (level == 66) {
     if (!cpy_calc_tok_is_word(vec, pos, "RENAMES")) {
-      cpy_field_contents_free(out_field);
-      return C_ORM_ERROR_COPYBOOK_SYNTAX;
+      rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+      goto cleanup;
     }
     pos++;
     if (!cpy_calc_tok_is_any_word(vec, pos)) {
-      cpy_field_contents_free(out_field);
-      return C_ORM_ERROR_COPYBOOK_SYNTAX;
+      rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+      goto cleanup;
     }
     rc = c_orm_strdup(vec->items[pos].text, &out_field->renames_from);
     if (rc != C_ORM_OK) {
-      cpy_field_contents_free(out_field);
-      return rc;
+      goto cleanup;
     }
     pos++;
     if (cpy_calc_tok_is_word2(vec, pos, "THRU", "THROUGH")) {
       pos++;
       if (!cpy_calc_tok_is_any_word(vec, pos)) {
-        cpy_field_contents_free(out_field);
-        return C_ORM_ERROR_COPYBOOK_SYNTAX;
+        rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+        goto cleanup;
       }
       rc = c_orm_strdup(vec->items[pos].text, &out_field->renames_thru);
       if (rc != C_ORM_OK) {
-        cpy_field_contents_free(out_field);
-        return rc;
+        goto cleanup;
       }
       pos++;
     }
     if (pos >= vec->count || vec->items[pos].kind != CPY_TOK_DOT) {
-      cpy_field_contents_free(out_field);
-      return C_ORM_ERROR_COPYBOOK_SYNTAX;
+      rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+      goto cleanup;
     }
     *io_pos = pos + 1;
     return C_ORM_OK;
@@ -1979,8 +1958,8 @@ static c_orm_error_t cpy_parse_field_entry(const cpy_tok_vec_t *vec,
   while (pos < vec->count && vec->items[pos].kind != CPY_TOK_DOT) {
     const cpy_token_t *t = &vec->items[pos];
     if (t->kind != CPY_TOK_WORD) {
-      cpy_field_contents_free(out_field);
-      return C_ORM_ERROR_COPYBOOK_SYNTAX;
+      rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+      goto cleanup;
     }
 
     if (strcmp(t->text, "IS") == 0) {
@@ -1991,13 +1970,12 @@ static c_orm_error_t cpy_parse_field_entry(const cpy_tok_vec_t *vec,
       pos++;
       if (!cpy_calc_tok_is_any_word(vec, pos) ||
           out_field->redefines_name != NULL) {
-        cpy_field_contents_free(out_field);
-        return C_ORM_ERROR_COPYBOOK_SYNTAX;
+        rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+        goto cleanup;
       }
       rc = c_orm_strdup(vec->items[pos].text, &out_field->redefines_name);
       if (rc != C_ORM_OK) {
-        cpy_field_contents_free(out_field);
-        return rc;
+        goto cleanup;
       }
       pos++;
       continue;
@@ -2006,18 +1984,16 @@ static c_orm_error_t cpy_parse_field_entry(const cpy_tok_vec_t *vec,
       pos++;
       if (vec->items[pos].kind != CPY_TOK_PIC_STR ||
           out_field->pic_raw != NULL) {
-        cpy_field_contents_free(out_field);
-        return C_ORM_ERROR_COPYBOOK_SYNTAX;
+        rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+        goto cleanup;
       }
       rc = c_orm_strdup(vec->items[pos].text, &out_field->pic_raw);
       if (rc != C_ORM_OK) {
-        cpy_field_contents_free(out_field);
-        return rc;
+        goto cleanup;
       }
       rc = cpy_analyze_pic(out_field->pic_raw, out_field);
       if (rc != C_ORM_OK) {
-        cpy_field_contents_free(out_field);
-        return rc;
+        goto cleanup;
       }
       if (out_field->pic_category == C_ORM_COBOL_PIC_NATIONAL &&
           !has_explicit_usage) {
@@ -2089,8 +2065,8 @@ static c_orm_error_t cpy_parse_field_entry(const cpy_tok_vec_t *vec,
         pos++;
       }
       if (!cpy_calc_tok_is_any_word(vec, pos)) {
-        cpy_field_contents_free(out_field);
-        return C_ORM_ERROR_COPYBOOK_SYNTAX;
+        rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+        goto cleanup;
       }
       if (strcmp(vec->items[pos].text, "LEADING") == 0) {
         out_field->sign_leading = 1;
@@ -2099,8 +2075,8 @@ static c_orm_error_t cpy_parse_field_entry(const cpy_tok_vec_t *vec,
         out_field->sign_leading = 0;
         pos++;
       } else {
-        cpy_field_contents_free(out_field);
-        return C_ORM_ERROR_COPYBOOK_SYNTAX;
+        rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+        goto cleanup;
       }
       if (cpy_calc_tok_is_word(vec, pos, "SEPARATE")) {
         out_field->sign_separate = 1;
@@ -2134,8 +2110,8 @@ static c_orm_error_t cpy_parse_field_entry(const cpy_tok_vec_t *vec,
       }
       if (!(cpy_calc_tok_is_word2(vec, pos, "ZERO", "ZEROS") ||
             cpy_calc_tok_is_word(vec, pos, "ZEROES"))) {
-        cpy_field_contents_free(out_field);
-        return C_ORM_ERROR_COPYBOOK_SYNTAX;
+        rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+        goto cleanup;
       }
       out_field->is_blank_when_zero = 1;
       pos++;
@@ -2150,14 +2126,13 @@ static c_orm_error_t cpy_parse_field_entry(const cpy_tok_vec_t *vec,
         pos++;
       }
       if (pos >= vec->count || out_field->default_value != NULL) {
-        cpy_field_contents_free(out_field);
-        return C_ORM_ERROR_COPYBOOK_SYNTAX;
+        rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+        goto cleanup;
       }
       rc = cpy_parse_value_token(&vec->items[pos], &out_field->value_kind,
                                  &out_field->default_value);
       if (rc != C_ORM_OK) {
-        cpy_field_contents_free(out_field);
-        return rc;
+        goto cleanup;
       }
       pos++;
       continue;
@@ -2165,43 +2140,41 @@ static c_orm_error_t cpy_parse_field_entry(const cpy_tok_vec_t *vec,
     if (strcmp(t->text, "OCCURS") == 0) {
       size_t first_n = 0;
       if (out_field->has_occurs) {
-        cpy_field_contents_free(out_field);
-        return C_ORM_ERROR_COPYBOOK_SYNTAX;
+        rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+        goto cleanup;
       }
       pos++;
       if (!cpy_calc_tok_is_any_word(vec, pos)) {
-        cpy_field_contents_free(out_field);
-        return C_ORM_ERROR_COPYBOOK_SYNTAX;
+        rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+        goto cleanup;
       }
       rc = cpy_parse_uint_tok(vec->items[pos].text, &first_n);
       if (rc != C_ORM_OK) {
-        cpy_field_contents_free(out_field);
-        return rc;
+        goto cleanup;
       }
       pos++;
       if (cpy_calc_tok_is_word(vec, pos, "TO")) {
         size_t max_n = 0;
         pos++;
         if (!cpy_calc_tok_is_any_word(vec, pos)) {
-          cpy_field_contents_free(out_field);
-          return C_ORM_ERROR_COPYBOOK_SYNTAX;
+          rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+          goto cleanup;
         }
         rc = cpy_parse_uint_tok(vec->items[pos].text, &max_n);
         if (rc != C_ORM_OK) {
-          cpy_field_contents_free(out_field);
-          return rc;
+          goto cleanup;
         }
         if (max_n == 0 || first_n > max_n) {
-          cpy_field_contents_free(out_field);
-          return C_ORM_ERROR_COPYBOOK_SYNTAX;
+          rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+          goto cleanup;
         }
         out_field->min_occurs = first_n;
         out_field->max_occurs = max_n;
         pos++;
       } else {
         if (first_n == 0) {
-          cpy_field_contents_free(out_field);
-          return C_ORM_ERROR_COPYBOOK_SYNTAX;
+          rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+          goto cleanup;
         }
         out_field->min_occurs = first_n;
         out_field->max_occurs = first_n;
@@ -2216,13 +2189,12 @@ static c_orm_error_t cpy_parse_field_entry(const cpy_tok_vec_t *vec,
           pos++;
         }
         if (!cpy_calc_tok_is_any_word(vec, pos)) {
-          cpy_field_contents_free(out_field);
-          return C_ORM_ERROR_COPYBOOK_SYNTAX;
+          rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+          goto cleanup;
         }
         rc = c_orm_strdup(vec->items[pos].text, &out_field->odo_field_name);
         if (rc != C_ORM_OK) {
-          cpy_field_contents_free(out_field);
-          return rc;
+          goto cleanup;
         }
         pos++;
       }
@@ -2254,16 +2226,20 @@ static c_orm_error_t cpy_parse_field_entry(const cpy_tok_vec_t *vec,
       continue;
     }
 
-    cpy_field_contents_free(out_field);
-    return C_ORM_ERROR_COPYBOOK_SYNTAX;
+    rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+    goto cleanup;
   }
 
   if (pos >= vec->count) {
-    cpy_field_contents_free(out_field);
-    return C_ORM_ERROR_COPYBOOK_SYNTAX;
+    rc = C_ORM_ERROR_COPYBOOK_SYNTAX;
+    goto cleanup;
   }
   *io_pos = pos + 1;
   return C_ORM_OK;
+
+cleanup:
+  cpy_field_contents_free(out_field);
+  return rc;
 }
 
 /**

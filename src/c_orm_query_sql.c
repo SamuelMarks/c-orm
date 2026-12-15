@@ -1214,7 +1214,6 @@ C_ORM_EXPORT c_orm_error_t c_orm_query_execute(c_orm_db_t *db,
 
   err = c_orm_prepare_cached(db, sql, &stmt);
   if (err != C_ORM_OK) {
-    c_orm_system_free(sql);
     stmt = NULL;
     LOG_DEBUG("c_orm_query_execute: prepare failed");
     goto cleanup_exec;
@@ -1237,12 +1236,48 @@ C_ORM_EXPORT c_orm_error_t c_orm_query_execute(c_orm_db_t *db,
 
 cleanup_exec:
   LOG_DEBUG("c_orm_query_execute: exit");
+  c_orm_system_free(sql);
   qsql_params_free(&params);
   if (stmt) {
     c_orm_error_t fin_rc = c_orm_finalize_cached(db, stmt);
     err = (err != C_ORM_OK) ? err : fin_rc;
   }
   return err;
+}
+
+/**
+ * @brief Generic array layout matching generated C ORM array containers.
+ */
+struct qsql_generic_array {
+  /** @brief Allocated row array buffer. */
+  void *data;
+  /** @brief Number of hydrated rows in `data`. */
+  size_t length;
+  /** @brief Allocated row capacity in `data`. */
+  size_t capacity;
+};
+
+/**
+ * @brief Releases hydrated rows and array storage when query finalization
+ * fails.
+ * @param meta Table metadata describing elements in `out_array`.
+ * @param out_array Generic array pointer to release and zero.
+ * @return C_ORM_OK.
+ */
+static c_orm_error_t qsql_array_cleanup_free(const c_orm_table_meta_t *meta,
+                                             void *out_array) {
+  struct qsql_generic_array *arr = (struct qsql_generic_array *)out_array;
+  size_t j;
+  for (j = 0; j < arr->length; ++j) {
+    void *elem = (char *)arr->data + (j * meta->struct_size);
+    c_orm_free_relations(meta, elem);
+    c_orm_free_columns(meta, elem);
+  }
+  c_orm_system_free(arr->data);
+  arr->data = NULL;
+  arr->length = 0;
+  arr->capacity = 0;
+  return C_ORM_OK;
 }
 
 /**
@@ -1265,6 +1300,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_query_fetch_one(c_orm_db_t *db,
   c_orm_error_t err;
   size_t i;
   int has_row;
+  int hydrated = 0;
 
   LOG_DEBUG("c_orm_query_fetch_one: entry");
 
@@ -1289,7 +1325,6 @@ C_ORM_EXPORT c_orm_error_t c_orm_query_fetch_one(c_orm_db_t *db,
 
   err = c_orm_prepare_cached(db, sql, &stmt);
   if (err != C_ORM_OK) {
-    c_orm_system_free(sql);
     stmt = NULL;
     LOG_DEBUG("c_orm_query_fetch_one: prepare failed");
     goto cleanup_one;
@@ -1318,13 +1353,19 @@ C_ORM_EXPORT c_orm_error_t c_orm_query_fetch_one(c_orm_db_t *db,
   if (err != C_ORM_OK) {
     goto cleanup_one;
   }
+  hydrated = 1;
 
 cleanup_one:
   LOG_DEBUG("c_orm_query_fetch_one: exit");
+  c_orm_system_free(sql);
   qsql_params_free(&params);
   if (stmt) {
     c_orm_error_t fin_rc = c_orm_finalize_cached(db, stmt);
     err = (err != C_ORM_OK) ? err : fin_rc;
+  }
+  if (err != C_ORM_OK && hydrated) {
+    c_orm_free_relations(meta, out_struct);
+    c_orm_free_columns(meta, out_struct);
   }
   return err;
 }
@@ -1348,6 +1389,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_query_fetch_all(c_orm_db_t *db,
   c_orm_dialect_t dialect = C_ORM_DIALECT_SQLITE;
   c_orm_error_t err;
   size_t i;
+  int hydrated = 0;
 
   LOG_DEBUG("c_orm_query_fetch_all: entry");
 
@@ -1372,7 +1414,6 @@ C_ORM_EXPORT c_orm_error_t c_orm_query_fetch_all(c_orm_db_t *db,
 
   err = c_orm_prepare_cached(db, sql, &stmt);
   if (err != C_ORM_OK) {
-    c_orm_system_free(sql);
     stmt = NULL;
     LOG_DEBUG("c_orm_query_fetch_all: prepare failed");
     goto cleanup_all;
@@ -1392,13 +1433,18 @@ C_ORM_EXPORT c_orm_error_t c_orm_query_fetch_all(c_orm_db_t *db,
   if (err != C_ORM_OK) {
     goto cleanup_all;
   }
+  hydrated = 1;
 
 cleanup_all:
   LOG_DEBUG("c_orm_query_fetch_all: exit");
+  c_orm_system_free(sql);
   qsql_params_free(&params);
   if (stmt) {
     c_orm_error_t fin_rc = c_orm_finalize_cached(db, stmt);
     err = (err != C_ORM_OK) ? err : fin_rc;
+  }
+  if (err != C_ORM_OK && hydrated) {
+    qsql_array_cleanup_free(meta, out_array);
   }
   return err;
 }

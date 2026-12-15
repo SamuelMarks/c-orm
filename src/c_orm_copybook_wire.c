@@ -1722,6 +1722,7 @@ wire_unpack_fields_rec(const c_orm_cobol_record_t *rec,
                        const c_orm_table_meta_t *meta, void *out_c_struct,
                        cdd_c_abstract_struct_t *out_abs) {
   size_t i;
+  cdd_c_variant_t var;
   c_orm_error_t rc;
 
   for (i = 0; i < count; ++i) {
@@ -1789,7 +1790,6 @@ wire_unpack_fields_rec(const c_orm_cobol_record_t *rec,
     for (occ_i = 0; occ_i < occ_count; ++occ_i) {
       size_t elem_off =
           f->byte_offset + base_shift + (occ_i * f->element_byte_size);
-      cdd_c_variant_t var;
 
       if (elem_off + f->element_byte_size > raw_len) {
         return C_ORM_ERROR_TRUNCATION;
@@ -1806,16 +1806,14 @@ wire_unpack_fields_rec(const c_orm_cobol_record_t *rec,
           if (wire_find_col_meta(meta, f, &col) == C_ORM_OK) {
             rc = wire_write_struct_col(out_c_struct, col, &var);
             if (rc != C_ORM_OK) {
-              cdd_c_variant_free(&var);
-              return rc;
+              goto unpack_var_err;
             }
           }
           cdd_c_variant_free(&var);
         } else {
           rc = cdd_c_abstract_set(out_abs, f->c_name, &var);
           if (rc != C_ORM_OK) {
-            cdd_c_variant_free(&var);
-            return rc;
+            goto unpack_var_err;
           }
           cdd_c_variant_free(&var);
         }
@@ -1847,8 +1845,7 @@ wire_unpack_fields_rec(const c_orm_cobol_record_t *rec,
           rc = C_ORM_SPRINTF(idx_name, sizeof(idx_name), "%s_" C_ORM_FMT_SIZE_T,
                              f->c_name, C_ORM_CAST_SIZE_T(occ_i + 1));
           if (rc != C_ORM_OK) {
-            cdd_c_variant_free(&var);
-            return rc;
+            goto unpack_var_err;
           }
           probe.c_name = idx_name;
           probe.sql_name = idx_name;
@@ -1868,11 +1865,20 @@ wire_unpack_fields_rec(const c_orm_cobol_record_t *rec,
                 } else {
                   ((int32_t *)arr.data)[occ_i] = (int32_t)var.value.i_val;
                 }
+              } else if (var.type == CDD_C_VARIANT_TYPE_BLOB) {
+                char *bdup = NULL;
+                size_t bsz = var.value.b_val.size;
+                rc = c_orm_system_malloc(bsz + 1U, (void **)&bdup);
+                if (rc != C_ORM_OK) {
+                  goto unpack_var_err;
+                }
+                memcpy(bdup, var.value.b_val.data, bsz);
+                bdup[bsz] = '\0';
+                ((char **)arr.data)[occ_i] = bdup;
               } else {
                 rc = c_orm_strdup(var.value.s_val, &((char **)arr.data)[occ_i]);
                 if (rc != C_ORM_OK) {
-                  cdd_c_variant_free(&var);
-                  return rc;
+                  goto unpack_var_err;
                 }
               }
               col = NULL;
@@ -1886,8 +1892,7 @@ wire_unpack_fields_rec(const c_orm_cobol_record_t *rec,
         if (col) {
           rc = wire_write_struct_col(out_c_struct, col, &var);
           if (rc != C_ORM_OK) {
-            cdd_c_variant_free(&var);
-            return rc;
+            goto unpack_var_err;
           }
         }
         cdd_c_variant_free(&var);
@@ -1897,19 +1902,16 @@ wire_unpack_fields_rec(const c_orm_cobol_record_t *rec,
           rc = C_ORM_SPRINTF(idx_name, sizeof(idx_name), "%s_" C_ORM_FMT_SIZE_T,
                              f->c_name, C_ORM_CAST_SIZE_T(occ_i + 1));
           if (rc != C_ORM_OK) {
-            cdd_c_variant_free(&var);
-            return rc;
+            goto unpack_var_err;
           }
           rc = cdd_c_abstract_set(out_abs, idx_name, &var);
           if (rc != C_ORM_OK) {
-            cdd_c_variant_free(&var);
-            return rc;
+            goto unpack_var_err;
           }
         } else {
           rc = cdd_c_abstract_set(out_abs, f->c_name, &var);
           if (rc != C_ORM_OK) {
-            cdd_c_variant_free(&var);
-            return rc;
+            goto unpack_var_err;
           }
         }
         cdd_c_variant_free(&var);
@@ -1917,6 +1919,10 @@ wire_unpack_fields_rec(const c_orm_cobol_record_t *rec,
     }
   }
   return C_ORM_OK;
+
+unpack_var_err:
+  cdd_c_variant_free(&var);
+  return rc;
 }
 
 /**

@@ -1386,9 +1386,8 @@ c_orm_error_t sql_parse_table(const struct sql_token_list_t *list,
     goto parse_table_err;
   }
   if (!match1) {
-    sql_table_free(table);
-    c_orm_system_free(table);
-    return sql_parser_set_error(&state, "Expected '('");
+    rc = sql_parser_set_error(&state, "Expected '('");
+    goto parse_table_err;
   }
 
   /* Parse columns and table constraints */
@@ -1422,9 +1421,8 @@ c_orm_error_t sql_parse_table(const struct sql_token_list_t *list,
         }
         if (cn_tok->kind != SQL_TOKEN_IDENTIFIER &&
             cn_tok->kind != SQL_TOKEN_KEYWORD) {
-          sql_table_free(table);
-          c_orm_system_free(table);
-          return sql_parser_set_error(&state, "Expected constraint name");
+          rc = sql_parser_set_error(&state, "Expected constraint name");
+          goto parse_table_err;
         }
         rc = sql_parser_consume(&state);
         if (rc != C_ORM_OK) {
@@ -1511,9 +1509,8 @@ c_orm_error_t sql_parse_table(const struct sql_token_list_t *list,
       goto parse_table_err;
     }
     if (!match1) {
-      sql_table_free(table);
-      c_orm_system_free(table);
-      return sql_parser_set_error(&state, "Expected column name");
+      rc = sql_parser_set_error(&state, "Expected column name");
+      goto parse_table_err;
     }
 
     {
@@ -1570,8 +1567,8 @@ c_orm_error_t sql_parse_table(const struct sql_token_list_t *list,
           }
           if (cn_tok->kind != SQL_TOKEN_IDENTIFIER &&
               cn_tok->kind != SQL_TOKEN_KEYWORD) {
-            sql_column_partial_free(&col, table);
-            return sql_parser_set_error(&state, "Expected constraint name");
+            rc = sql_parser_set_error(&state, "Expected constraint name");
+            goto parse_table_err;
           }
           rc = sql_parser_consume(&state);
           if (rc != C_ORM_OK) {
@@ -1624,8 +1621,8 @@ c_orm_error_t sql_parse_table(const struct sql_token_list_t *list,
             goto parse_table_err;
           }
           if (!m_id || (!m_alw && !m_def) || !m_as) {
-            sql_column_partial_free(&col, table);
-            return sql_parser_set_error(&state, "Malformed GENERATED clause");
+            rc = sql_parser_set_error(&state, "Malformed GENERATED clause");
+            goto parse_table_err;
           }
           col.is_identity = 1;
           rc = sql_parser_match_kind(&state, SQL_TOKEN_LPAREN, NULL, &m_lp);
@@ -1685,8 +1682,8 @@ c_orm_error_t sql_parse_table(const struct sql_token_list_t *list,
             goto parse_table_err;
           }
           if ((!m_bit && !m_sbcs && !m_mix) || !m_data) {
-            sql_column_partial_free(&col, table);
-            return sql_parser_set_error(&state, "Expected BIT/SBCS/MIXED DATA");
+            rc = sql_parser_set_error(&state, "Expected BIT/SBCS/MIXED DATA");
+            goto parse_table_err;
           }
           if (m_bit) {
             col.is_for_bit_data = 1;
@@ -1747,8 +1744,8 @@ c_orm_error_t sql_parse_table(const struct sql_token_list_t *list,
             col.ccsid = (unsigned short)cv;
             continue;
           }
-          sql_column_partial_free(&col, table);
-          return sql_parser_set_error(&state, "Invalid CCSID specification");
+          rc = sql_parser_set_error(&state, "Invalid CCSID specification");
+          goto parse_table_err;
         }
 
         /* Db2 WITH DEFAULT [<expr>] */
@@ -1768,8 +1765,8 @@ c_orm_error_t sql_parse_table(const struct sql_token_list_t *list,
             goto parse_table_err;
           }
           if (!m_def) {
-            sql_column_partial_free(&col, table);
-            return sql_parser_set_error(&state, "Expected DEFAULT after WITH");
+            rc = sql_parser_set_error(&state, "Expected DEFAULT after WITH");
+            goto parse_table_err;
           }
           rc = sql_parser_match_word(&state, "CURRENT", &m_cur);
           if (rc != C_ORM_OK) {
@@ -1913,10 +1910,9 @@ c_orm_error_t sql_parse_table(const struct sql_token_list_t *list,
     goto parse_table_err;
   }
   if (!match1) {
-    sql_table_free(table);
-    c_orm_system_free(table);
-    return sql_parser_set_error(&state,
-                                "Expected ')' at end of table definition");
+    rc =
+        sql_parser_set_error(&state, "Expected ')' at end of table definition");
+    goto parse_table_err;
   }
 
   rc = sql_parser_match_kind(&state, SQL_TOKEN_SEMICOLON, NULL, &match1);
@@ -1929,16 +1925,7 @@ c_orm_error_t sql_parse_table(const struct sql_token_list_t *list,
   return C_ORM_OK;
 
 parse_table_err:
-  if (col.constraints) {
-    size_t ci;
-    for (ci = 0; ci < col.n_constraints; ++ci) {
-      sql_constraint_free(&col.constraints[ci]);
-    }
-    c_orm_system_free(col.constraints);
-  }
-  c_orm_system_free(col.name);
-  sql_table_free(table);
-  c_orm_system_free(table);
+  sql_column_partial_free(&col, table);
   return rc;
 }
 
@@ -1949,6 +1936,7 @@ c_orm_error_t parse_sql_ddl(const char *sql_data,
   struct sql_table_t *table = NULL;
   struct sql_parse_error_t err;
   size_t capacity = 8;
+  size_t t;
   az_span span;
   c_orm_error_t rc;
 
@@ -1966,8 +1954,7 @@ c_orm_error_t parse_sql_ddl(const char *sql_data,
   rc = c_orm_system_calloc(capacity, sizeof(struct sql_table_t),
                            (void **)out_tables);
   if (rc != C_ORM_OK) {
-    sql_token_list_free(list);
-    return rc;
+    goto cleanup;
   }
 
   {
@@ -1994,15 +1981,7 @@ c_orm_error_t parse_sql_ddl(const char *sql_data,
         rc = sql_parse_table(&sublist, &table, &err);
         if (rc != C_ORM_OK) {
           if (rc == C_ORM_ERROR_MEMORY) {
-            size_t t;
-            for (t = 0; t < *out_n_tables; ++t) {
-              sql_table_free(&(*out_tables)[t]);
-            }
-            c_orm_system_free(*out_tables);
-            *out_tables = NULL;
-            *out_n_tables = 0;
-            sql_token_list_free(list);
-            return rc;
+            goto cleanup;
           }
         } else {
           if (*out_n_tables >= capacity) {
@@ -2012,17 +1991,11 @@ c_orm_error_t parse_sql_ddl(const char *sql_data,
                 *out_tables, new_cap * sizeof(struct sql_table_t),
                 (void **)&grown);
             if (grow_rc != C_ORM_OK) {
-              size_t t;
               sql_table_free(table);
               c_orm_system_free(table);
-              for (t = 0; t < *out_n_tables; ++t) {
-                sql_table_free(&(*out_tables)[t]);
-              }
-              c_orm_system_free(*out_tables);
-              *out_tables = NULL;
-              *out_n_tables = 0;
-              sql_token_list_free(list);
-              return grow_rc;
+              table = NULL;
+              rc = grow_rc;
+              goto cleanup;
             }
             memset(grown + capacity, 0,
                    (new_cap - capacity) * sizeof(struct sql_table_t));
@@ -2032,6 +2005,7 @@ c_orm_error_t parse_sql_ddl(const char *sql_data,
           memcpy(&(*out_tables)[*out_n_tables], table,
                  sizeof(struct sql_table_t));
           c_orm_system_free(table);
+          table = NULL;
           (*out_n_tables)++;
         }
         in_table = 0;
@@ -2040,6 +2014,16 @@ c_orm_error_t parse_sql_ddl(const char *sql_data,
   }
 
   return sql_token_list_free(list);
+
+cleanup:
+  for (t = 0; t < *out_n_tables; ++t) {
+    sql_table_free(&(*out_tables)[t]);
+  }
+  c_orm_system_free(*out_tables);
+  *out_tables = NULL;
+  *out_n_tables = 0;
+  sql_token_list_free(list);
+  return rc;
 }
 
 /**
@@ -2186,7 +2170,7 @@ c_orm_error_t sql_parse_select(const struct sql_token_list_t *list,
   }
 
   *out_proj = NULL;
-  rc = c_orm_system_malloc(sizeof(struct CddCQueryProjection),
+  rc = c_orm_system_calloc(1, sizeof(struct CddCQueryProjection),
                            (void **)out_proj);
   if (rc != C_ORM_OK) {
     return rc;
@@ -2201,16 +2185,19 @@ c_orm_error_t sql_parse_select(const struct sql_token_list_t *list,
         rc = sql_parse_projection_items(list, i + 1,
                                         (cdd_c_query_projection_t *)*out_proj);
         if (rc != C_ORM_OK) {
-          cdd_c_query_projection_free((cdd_c_query_projection_t *)*out_proj);
-          c_orm_system_free(*out_proj);
-          *out_proj = NULL;
-          return rc;
+          goto select_proj_err;
         }
         break;
       }
     }
   }
 
+  return rc;
+
+select_proj_err:
+  cdd_c_query_projection_free((cdd_c_query_projection_t *)*out_proj);
+  c_orm_system_free(*out_proj);
+  *out_proj = NULL;
   return rc;
 }
 
@@ -2229,7 +2216,7 @@ c_orm_error_t sql_parse_returning(const struct sql_token_list_t *list,
   }
 
   *out_proj = NULL;
-  rc = c_orm_system_malloc(sizeof(struct CddCQueryProjection),
+  rc = c_orm_system_calloc(1, sizeof(struct CddCQueryProjection),
                            (void **)out_proj);
   if (rc != C_ORM_OK) {
     return rc;
@@ -2244,15 +2231,18 @@ c_orm_error_t sql_parse_returning(const struct sql_token_list_t *list,
         rc = sql_parse_projection_items(list, i + 1,
                                         (cdd_c_query_projection_t *)*out_proj);
         if (rc != C_ORM_OK) {
-          cdd_c_query_projection_free((cdd_c_query_projection_t *)*out_proj);
-          c_orm_system_free(*out_proj);
-          *out_proj = NULL;
-          return rc;
+          goto returning_proj_err;
         }
         break;
       }
     }
   }
 
+  return rc;
+
+returning_proj_err:
+  cdd_c_query_projection_free((cdd_c_query_projection_t *)*out_proj);
+  c_orm_system_free(*out_proj);
+  *out_proj = NULL;
   return rc;
 }

@@ -408,6 +408,16 @@ static c_orm_error_t openapi_type_to_c_type(const struct StructField *field,
 }
 
 /**
+ * @brief Best-effort removal of a partial OpenAPI-generated file during error
+ * cleanup.
+ * @param filepath Path to the partial output file to unlink.
+ * @return C_ORM_OK on removal or missing file, or IO error code.
+ */
+static c_orm_error_t orm_gen_rm_cleanup_free(const char *filepath) {
+  return c_orm_fs_remove(filepath, NULL);
+}
+
+/**
  * @brief Executes the openapi orm generate operation.
  * @param spec The parsed OpenAPI specification.
  * @param config Configuration options.
@@ -420,6 +430,8 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
   size_t i, j;
   char *model_h = NULL;
   char *model_c = NULL;
+  int h_created = 0;
+  int c_created = 0;
   c_orm_error_t rc;
 
   if (!spec || !config || !config->filename_base)
@@ -434,8 +446,7 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
     }
     rc = C_ORM_STRCPY(model_h, header_len + 1, config->model_header);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(model_h);
-      return rc;
+      goto gen_err;
     }
   } else {
     size_t len = strlen(config->filename_base) + 10;
@@ -446,30 +457,25 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
     }
     rc = C_ORM_SPRINTF(model_h, len + 1, "%s_models.h", config->filename_base);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(model_h);
-      return rc;
+      goto gen_err;
     }
   }
 
   rc = c_orm_fs_replace_extension(model_h, ".c", &model_c);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(model_h);
-    return rc;
+    goto gen_err;
   }
 
   rc = C_ORM_FOPEN(&fp_h, model_h, "w");
   if (rc != C_ORM_OK) {
-    c_orm_system_free(model_c);
-    c_orm_system_free(model_h);
-    return rc;
+    goto gen_err;
   }
+  h_created = 1;
   rc = C_ORM_FOPEN(&fp_c, model_c, "w");
   if (rc != C_ORM_OK) {
-    c_orm_system_free(model_c);
-    c_orm_system_free(model_h);
-    fclose(fp_h);
-    return rc;
+    goto gen_err;
   }
+  c_created = 1;
 
   /* Header */
   fprintf(fp_h, "/* Generated ORM Models from OpenAPI Specification */\n\n");
@@ -1098,19 +1104,42 @@ C_ORM_EXPORT c_orm_error_t openapi_orm_generate(
                 spec->defined_schema_names[i]);
       }
       fprintf(fp_test, "}\n");
-      fclose(fp_test);
+      c_orm_fclose(fp_test);
     }
   }
 
-  fclose(fp_h);
-  fclose(fp_c);
-  c_orm_system_free(model_c);
-  return c_orm_system_free(model_h);
+  {
+    int h_ferr = ferror(fp_h);
+    c_orm_error_t h_crc = c_orm_fclose(fp_h);
+    int c_ferr = ferror(fp_c);
+    c_orm_error_t c_crc = c_orm_fclose(fp_c);
+    int io_err = (h_ferr != 0) + (h_crc != C_ORM_OK) + (c_ferr != 0) +
+                 (c_crc != C_ORM_OK);
+    fp_h = NULL;
+    fp_c = NULL;
+    if (io_err != 0) {
+      rc = C_ORM_ERROR_IO;
+      goto gen_err;
+    }
+  }
+  rc = C_ORM_OK;
 
-gen_err:;
-  fclose(fp_h);
-  fclose(fp_c);
+gen_err:
+  c_orm_fclose(fp_h);
+  c_orm_fclose(fp_c);
+  if (rc != C_ORM_OK) {
+    if (c_created) {
+      orm_gen_rm_cleanup_free(model_c);
+    }
+    if (h_created) {
+      orm_gen_rm_cleanup_free(model_h);
+    }
+  }
   c_orm_system_free(model_c);
-  c_orm_system_free(model_h);
+  {
+    c_orm_error_t free_rc = c_orm_system_free(model_h);
+    rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)free_rc);
+  }
   return rc;
 }

@@ -683,25 +683,16 @@ C_ORM_EXPORT c_orm_error_t c_orm_prepare_cached(c_orm_db_t *db, const char *sql,
   entry = NULL;
   rc = c_orm_system_malloc(sizeof(c_orm_stmt_entry_t), (void **)&entry);
   if (rc != C_ORM_OK) {
-    c_orm_query_t *tmp_q = *out_query;
-    *out_query = NULL;
     LOG_DEBUG("c_orm_prepare_cached: OOM for cache entry");
-    cache_stmt_cleanup_free(db, tmp_q);
-    cache_lock_cleanup_free(cache->lock);
-    return rc;
+    goto cleanup_miss;
   }
 
   sql_len = strlen(sql);
   entry->sql = NULL;
   rc = c_orm_system_malloc(sql_len + 1, (void **)&entry->sql);
   if (rc != C_ORM_OK) {
-    c_orm_query_t *tmp_q = *out_query;
-    *out_query = NULL;
     LOG_DEBUG("c_orm_prepare_cached: OOM for cache entry sql");
-    c_orm_system_free(entry);
-    cache_stmt_cleanup_free(db, tmp_q);
-    cache_lock_cleanup_free(cache->lock);
-    return rc;
+    goto cleanup_miss;
   }
   memcpy(entry->sql, sql, sql_len + 1);
 
@@ -753,6 +744,15 @@ C_ORM_EXPORT c_orm_error_t c_orm_prepare_cached(c_orm_db_t *db, const char *sql,
 
   LOG_DEBUG("c_orm_prepare_cached: added to cache exit");
   return c_orm_mutex_unlock(cache->lock);
+
+cleanup_miss: {
+  c_orm_query_t *tmp_q = *out_query;
+  *out_query = NULL;
+  c_orm_system_free(entry);
+  cache_stmt_cleanup_free(db, tmp_q);
+  cache_lock_cleanup_free(cache->lock);
+  return rc;
+}
 }
 
 #ifdef C_ORM_TEST_ALLOCATOR
@@ -829,17 +829,19 @@ C_ORM_EXPORT c_orm_error_t c_orm_finalize_cached(c_orm_db_t *db,
     }
     entry = entry->next;
   }
-  rc = c_orm_mutex_unlock(cache->lock);
-  if (rc != C_ORM_OK) {
-    return rc;
-  }
+  {
+    c_orm_error_t unlock_rc = c_orm_mutex_unlock(cache->lock);
 
-  /* Query not managed by cache, finalize normally */
-  rc = db->vtable->finalize(query);
-  if (rc != C_ORM_OK) {
-    LOG_DEBUG("c_orm_finalize_cached: normal finalize failed");
+    /* Query not managed by cache, finalize normally */
+    rc = db->vtable->finalize(query);
+    if (unlock_rc != C_ORM_OK) {
+      return unlock_rc;
+    }
+    if (rc != C_ORM_OK) {
+      LOG_DEBUG("c_orm_finalize_cached: normal finalize failed");
+      return rc;
+    }
+    LOG_DEBUG("c_orm_finalize_cached: direct finalize exit");
     return rc;
   }
-  LOG_DEBUG("c_orm_finalize_cached: direct finalize exit");
-  return rc;
 }

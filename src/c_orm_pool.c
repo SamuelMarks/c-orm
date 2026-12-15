@@ -181,41 +181,40 @@ C_ORM_EXPORT c_orm_error_t c_orm_pool_init(const char *url, int min_conns,
 
   rc = c_orm_strdup(url, &pool->url);
   if (rc != C_ORM_OK) {
-    c_orm_pool_destroy(pool);
-    return rc;
+    goto cleanup;
   }
 
   rc = c_orm_system_calloc((size_t)max_conns, sizeof(c_orm_db_t *),
                            (void **)&pool->conns);
   if (rc != C_ORM_OK) {
-    c_orm_pool_destroy(pool);
-    return rc;
+    goto cleanup;
   }
 
   rc = c_orm_system_calloc((size_t)max_conns, sizeof(unsigned char),
                            (void **)&pool->in_use);
   if (rc != C_ORM_OK) {
-    c_orm_pool_destroy(pool);
-    return rc;
+    goto cleanup;
   }
 
   rc = c_orm_mutex_create(&pool->lock);
   if (rc != C_ORM_OK) {
-    c_orm_pool_destroy(pool);
-    return rc;
+    goto cleanup;
   }
 
   for (i = 0; i < min_conns; ++i) {
     rc = c_orm_connect_url(pool->url, &pool->conns[i]);
     if (rc != C_ORM_OK) {
-      c_orm_pool_destroy(pool);
-      return rc;
+      goto cleanup;
     }
   }
 
   *out_pool = pool;
   LOG_DEBUG("c_orm_pool_init: exit");
   return C_ORM_OK;
+
+cleanup:
+  c_orm_pool_destroy(pool);
+  return rc;
 }
 
 /**

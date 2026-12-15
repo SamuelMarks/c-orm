@@ -103,15 +103,6 @@ cleanup_query:
 }
 
 /**
- * @brief Disconnects `db` during error cleanup.
- * @param db Database connection handle.
- * @return C_ORM_OK on success, or driver disconnect error code.
- */
-static c_orm_error_t dash_conn_cleanup_free(c_orm_db_t *db) {
-  return db->vtable->disconnect(db);
-}
-
-/**
  * @brief Run the complete dashboard example connecting to a database path.
  *
  * @param db_path Database path or :memory:.
@@ -131,15 +122,17 @@ c_orm_error_t run_dashboard_example(const char *db_path) {
 
   rc = c_orm_sqlite_connect(db_path, &db);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup;
 
   rc = run_dashboard_ops(db, sql);
-  if (rc != C_ORM_OK) {
-    dash_conn_cleanup_free(db);
-    return rc;
-  }
 
-  return db->vtable->disconnect(db);
+cleanup:
+  if (db) {
+    c_orm_error_t disc_rc = db->vtable->disconnect(db);
+    rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)disc_rc);
+  }
+  return rc;
 }
 
 /**

@@ -180,6 +180,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_getenv_s(char *dest, size_t dest_size,
  * fault-injection tests (`-1` = disabled).
  */
 C_ORM_EXPORT extern int c_orm_mock_safe_crt_countdown;
+
+/**
+ * @brief Flag to simulate `c_orm_fclose` failure in fault-injection tests
+ * (`0` = disabled, non-zero = fail).
+ */
+C_ORM_EXPORT extern int c_orm_mock_fclose_fail;
 #endif /* C_ORM_TEST_ALLOCATOR */
 
 #define C_ORM_SETENV(name, val) c_orm_setenv((name), (val))

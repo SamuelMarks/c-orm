@@ -269,12 +269,10 @@ run_cobol_ledger_on_db(c_orm_db_t *db, const char *db_url, const char *cpy_src,
   if (rc != C_ORM_OK) {
     goto cleanup_rec;
   }
-  c_orm_copybook_record_free(rec);
   printf("Ledger account %d (%s) updated to %s (%s) [" C_ORM_FMT_SIZE_T
          " IBM037 wire bytes]\n",
          (int)persisted.acct_id, persisted.acct_holder, out_bal_str,
          persisted.acct_ref_code, C_ORM_CAST_SIZE_T(outbound_len));
-  return C_ORM_OK;
 
 cleanup_rec:
   c_orm_system_free(ddl_sql);
@@ -290,15 +288,6 @@ cleanup_rec:
  * @return C_ORM_OK on success, or percolated `c_orm_error_t` on failure.
  */
 c_orm_error_t run_cobol_ledger_workflow(const char *db_url);
-
-/**
- * @brief Disconnects `db` during error cleanup.
- * @param db Database connection handle.
- * @return C_ORM_OK on success, or driver disconnect error code.
- */
-static c_orm_error_t ledger_conn_cleanup_free(c_orm_db_t *db) {
-  return db->vtable->disconnect(db);
-}
 
 /**
  * @brief Runs the COBOL ledger workflow with an explicit expected balance text.
@@ -331,18 +320,21 @@ run_cobol_ledger_workflow_ex(const char *db_url, const char *expected_bal_str) {
   rc = c_orm_connect_url(db_url, &db);
   if (rc != C_ORM_OK) {
     printf("c_orm_connect_url failed: %d\n", (int)rc);
-    return rc;
+    goto cleanup;
   }
 
   rc = run_cobol_ledger_on_db(db, db_url, ledger_cpy, g_default_inbound_wire,
                               sizeof(g_default_inbound_wire), "ACTIVE-ACCT",
                               "2499.25", "150.10", &expected_bal, 1001, 64,
                               bal_str, sizeof(bal_str));
-  if (rc != C_ORM_OK) {
-    ledger_conn_cleanup_free(db);
-    return rc;
+
+cleanup:
+  if (db) {
+    c_orm_error_t disc_rc = db->vtable->disconnect(db);
+    rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)disc_rc);
   }
-  return db->vtable->disconnect(db);
+  return rc;
 }
 
 c_orm_error_t run_cobol_ledger_workflow(const char *db_url) {

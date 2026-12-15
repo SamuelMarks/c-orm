@@ -78,6 +78,15 @@ static c_orm_error_t codegen_has_copybook_ext(const char *path,
 }
 
 /**
+ * @brief Best-effort removal of a partial generated file during error cleanup.
+ * @param filepath Path to the partial output file to unlink.
+ * @return C_ORM_OK on removal or missing file, or IO error code.
+ */
+static c_orm_error_t codegen_rm_cleanup_free(const char *filepath) {
+  return c_orm_fs_remove(filepath, NULL);
+}
+
+/**
  * @brief Generates C code from a SQL schema file or COBOL Copybook (`.cpy` /
  * `.cob`).
  * @param schema_file The path to the SQL schema or COBOL Copybook file.
@@ -93,6 +102,8 @@ c_orm_error_t c_orm_codegen_generate(const char *schema_file,
   size_t n_tables = 0;
   size_t i;
   int is_cpy = 0;
+  int h_created = 0;
+  int c_created = 0;
   char *h_path = NULL;
   char *c_path = NULL;
   FILE *fp = NULL;
@@ -164,6 +175,7 @@ c_orm_error_t c_orm_codegen_generate(const char *schema_file,
     LOG_DEBUG("c_orm_codegen_generate: failed to write header");
     goto cleanup;
   }
+  h_created = 1;
   fprintf(fp,
           "/**\n * @file Models.h\n * @defgroup e2e_pregen Pre-generated E2E "
           "Models\n * @brief Generated C models and arrays.\n */\n\n");
@@ -225,16 +237,12 @@ c_orm_error_t c_orm_codegen_generate(const char *schema_file,
   for (i = 0; i < n_tables; ++i) {
 #ifdef C_ORM_TEST_ALLOCATOR
     if (c_orm_mock_codegen_header_emit_fail) {
-      fclose(fp);
-      fp = NULL;
       rc = C_ORM_ERROR_UNKNOWN;
       goto cleanup;
     }
 #endif
     rc = sql_to_c_header_emit_body(fp, &tables[i]);
     if (rc != C_ORM_OK) {
-      fclose(fp);
-      fp = NULL;
       goto cleanup;
     }
   }
@@ -242,8 +250,8 @@ c_orm_error_t c_orm_codegen_generate(const char *schema_file,
   fprintf(fp, "#endif /* MODELS_H */\n");
   {
     int f_err = ferror(fp);
-    int c_err = fclose(fp);
-    int io_err = (f_err != 0) + (c_err != 0);
+    c_orm_error_t c_rc = c_orm_fclose(fp);
+    int io_err = (f_err != 0) + (c_rc != C_ORM_OK);
     fp = NULL;
 #ifdef C_ORM_TEST_ALLOCATOR
     if (c_orm_mock_codegen_io_fail == 1) {
@@ -261,6 +269,7 @@ c_orm_error_t c_orm_codegen_generate(const char *schema_file,
     LOG_DEBUG("c_orm_codegen_generate: failed to write source");
     goto cleanup;
   }
+  c_created = 1;
   fprintf(fp,
           "/**\n * @file Models.c\n * @defgroup e2e_pregen Pre-generated E2E "
           "Models\n * @brief Generated implementation for models and arrays.\n "
@@ -276,23 +285,19 @@ c_orm_error_t c_orm_codegen_generate(const char *schema_file,
   for (i = 0; i < n_tables; ++i) {
 #ifdef C_ORM_TEST_ALLOCATOR
     if (c_orm_mock_codegen_source_emit_fail) {
-      fclose(fp);
-      fp = NULL;
       rc = C_ORM_ERROR_UNKNOWN;
       goto cleanup;
     }
 #endif
     rc = sql_to_c_source_emit(fp, &tables[i], "Models.h");
     if (rc != C_ORM_OK) {
-      fclose(fp);
-      fp = NULL;
       goto cleanup;
     }
   }
   {
     int f_err = ferror(fp);
-    int c_err = fclose(fp);
-    int io_err = (f_err != 0) + (c_err != 0);
+    c_orm_error_t c_rc = c_orm_fclose(fp);
+    int io_err = (f_err != 0) + (c_rc != C_ORM_OK);
     fp = NULL;
 #ifdef C_ORM_TEST_ALLOCATOR
     if (c_orm_mock_codegen_io_fail == 2) {
@@ -308,15 +313,18 @@ c_orm_error_t c_orm_codegen_generate(const char *schema_file,
   rc = C_ORM_OK;
 
 cleanup:
-  if (sql_data) {
-    c_orm_system_free(sql_data);
+  c_orm_fclose(fp);
+  if (rc != C_ORM_OK) {
+    if (c_created) {
+      codegen_rm_cleanup_free(c_path);
+    }
+    if (h_created) {
+      codegen_rm_cleanup_free(h_path);
+    }
   }
-  if (h_path) {
-    c_orm_system_free(h_path);
-  }
-  if (c_path) {
-    c_orm_system_free(c_path);
-  }
+  c_orm_system_free(sql_data);
+  c_orm_system_free(h_path);
+  c_orm_system_free(c_path);
   if (tables) {
     for (i = 0; i < n_tables; ++i) {
       sql_table_free(&tables[i]);

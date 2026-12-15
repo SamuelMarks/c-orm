@@ -226,32 +226,35 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_token_parse_json(
   }
 
   if (root_val->type != JSONObject) {
-    oauth2_json_value_free(root_val);
-    return C_ORM_ERROR_PARSE;
+    rc = C_ORM_ERROR_PARSE;
+    goto token_parse_cleanup;
   }
   obj = root_val->object_val;
 
   rc = copy_json_string_field(obj, "access_token", &out_token->access_token);
   if (rc != C_ORM_OK) {
-    goto token_parse_err;
+    goto token_parse_cleanup;
   }
   rc = copy_json_string_field(obj, "refresh_token", &out_token->refresh_token);
   if (rc != C_ORM_OK) {
-    goto token_parse_err;
+    goto token_parse_cleanup;
   }
   rc = copy_json_string_field(obj, "token_type", &out_token->token_type);
   if (rc != C_ORM_OK) {
-    goto token_parse_err;
+    goto token_parse_cleanup;
   }
   rc = oauth2_copy_json_int32_field(obj, "expires_in", &out_token->expires_in);
-  rc = oauth2_json_value_free(root_val);
+
+token_parse_cleanup: {
+  c_orm_error_t jfree_rc = oauth2_json_value_free(root_val);
+  rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                       (rc == C_ORM_OK) * (int)jfree_rc);
+  if (rc != C_ORM_OK) {
+    oauth2_token_strings_free(out_token);
+  }
   LOG_DEBUG("c_orm_oauth2_token_parse_json: exiting");
   return rc;
-
-token_parse_err:;
-  oauth2_token_strings_free(out_token);
-  oauth2_json_value_free(root_val);
-  return rc;
+}
 }
 
 /**
@@ -787,9 +790,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_encrypt_token(
     DATA_BLOB in_blob;
     DATA_BLOB out_blob;
     size_t i;
-    char *hex_str;
-    void *hCrypt32;
+    char *hex_str = NULL;
+    void *hCrypt32 = NULL;
+    c_orm_error_t rc = C_ORM_ERROR_CRYPTO;
 
+    memset(&out_blob, 0, sizeof(out_blob));
     in_blob.pbData = (unsigned char *)plain_token;
     in_blob.cbData = (unsigned long)strlen(plain_token);
 
@@ -801,27 +806,28 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_encrypt_token(
           pCryptProtectData(&in_blob, L"c_orm_token", NULL, NULL, NULL,
                             C_ORM_CRYPTPROTECT_UI_FORBIDDEN, &out_blob)) {
         static const char hex_chars[] = "0123456789abcdef";
-        c_orm_error_t mrc;
-        hex_str = NULL;
-        mrc = c_orm_system_malloc((out_blob.cbData * 2) + 1, (void **)&hex_str);
-        if (mrc != C_ORM_OK) {
-          LocalFree(out_blob.pbData);
-          FreeLibrary(hCrypt32);
-          return mrc;
+        rc = c_orm_system_malloc((out_blob.cbData * 2) + 1, (void **)&hex_str);
+        if (rc != C_ORM_OK) {
+          goto encrypt_msc_cleanup;
         }
         for (i = 0; i < out_blob.cbData; ++i) {
           hex_str[i * 2] = hex_chars[(out_blob.pbData[i] >> 4) & 0x0FU];
           hex_str[i * 2 + 1] = hex_chars[out_blob.pbData[i] & 0x0FU];
         }
         hex_str[out_blob.cbData * 2] = '\0';
-        LocalFree(out_blob.pbData);
         *out_encrypted_token = hex_str;
-        FreeLibrary(hCrypt32);
-        return C_ORM_OK;
+        rc = C_ORM_OK;
       }
+    }
+
+  encrypt_msc_cleanup:
+    if (out_blob.pbData) {
+      LocalFree(out_blob.pbData);
+    }
+    if (hCrypt32) {
       FreeLibrary(hCrypt32);
     }
-    return C_ORM_ERROR_CRYPTO;
+    return rc;
   }
 #else
   {
@@ -837,22 +843,21 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_encrypt_token(
     size_t i;
     c_orm_error_t rc;
 
+    memset(enc_key, 0, sizeof(enc_key));
+    memset(mac_key, 0, sizeof(mac_key));
+
     rc = c_orm_oauth2_get_subkeys(enc_key, mac_key);
     if (rc != C_ORM_OK) {
-      return rc;
+      goto encrypt_cleanup;
     }
     rc = c_orm_random_bytes(nonce, sizeof(nonce));
     if (rc != C_ORM_OK) {
-      memset(enc_key, 0, sizeof(enc_key));
-      memset(mac_key, 0, sizeof(mac_key));
-      return rc;
+      goto encrypt_cleanup;
     }
 
     rc = c_orm_system_malloc(wire_len, (void **)&wire);
     if (rc != C_ORM_OK) {
-      memset(enc_key, 0, sizeof(enc_key));
-      memset(mac_key, 0, sizeof(mac_key));
-      return rc;
+      goto encrypt_cleanup;
     }
 
     memcpy(wire, nonce, 12);
@@ -860,22 +865,25 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_encrypt_token(
                              wire + 12, pt_len);
     rc = oauth2_hmac_sha256_2(mac_key, 32, wire, 12 + pt_len, NULL, 0, tag);
     memcpy(wire + 12 + pt_len, tag, 32);
-    memset(enc_key, 0, sizeof(enc_key));
-    memset(mac_key, 0, sizeof(mac_key));
 
     rc = c_orm_system_malloc((wire_len * 2) + 1, (void **)&hex_str);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(wire);
-      return rc;
+      goto encrypt_cleanup;
     }
     for (i = 0; i < wire_len; ++i) {
       hex_str[i * 2] = hex_chars[(wire[i] >> 4) & 0x0FU];
       hex_str[i * 2 + 1] = hex_chars[wire[i] & 0x0FU];
     }
     hex_str[wire_len * 2] = '\0';
-    c_orm_system_free(wire);
     *out_encrypted_token = hex_str;
-    return C_ORM_OK;
+    rc = C_ORM_OK;
+
+  encrypt_cleanup:
+    memset(enc_key, 0, sizeof(enc_key));
+    memset(mac_key, 0, sizeof(mac_key));
+    memset(tag, 0, sizeof(tag));
+    c_orm_system_free(wire);
+    return rc;
   }
 #endif
 }
@@ -894,7 +902,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_decrypt_token(
   size_t bin_len;
   unsigned char *bin_data = NULL;
   size_t i;
-  c_orm_error_t mrc;
+  c_orm_error_t rc;
 
   LOG_DEBUG("c_orm_oauth2_decrypt_token: entered");
 
@@ -916,22 +924,20 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_decrypt_token(
   }
 #endif
 
-  mrc = c_orm_system_malloc(bin_len, (void **)&bin_data);
-  if (mrc != C_ORM_OK) {
-    return mrc;
+  rc = c_orm_system_malloc(bin_len, (void **)&bin_data);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
 
   for (i = 0; i < bin_len; ++i) {
     unsigned char b1 = 0, b2 = 0;
-    c_orm_error_t hrc = hex_to_byte(encrypted_token[i * 2], &b1);
-    if (hrc != C_ORM_OK) {
-      c_orm_system_free(bin_data);
-      return hrc;
+    rc = hex_to_byte(encrypted_token[i * 2], &b1);
+    if (rc != C_ORM_OK) {
+      goto decrypt_bin_cleanup;
     }
-    hrc = hex_to_byte(encrypted_token[i * 2 + 1], &b2);
-    if (hrc != C_ORM_OK) {
-      c_orm_system_free(bin_data);
-      return hrc;
+    rc = hex_to_byte(encrypted_token[i * 2 + 1], &b2);
+    if (rc != C_ORM_OK) {
+      goto decrypt_bin_cleanup;
     }
     bin_data[i] = (unsigned char)((b1 << 4) | b2);
   }
@@ -940,10 +946,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_decrypt_token(
   {
     DATA_BLOB in_blob;
     DATA_BLOB out_blob;
-    void *hCrypt32;
+    void *hCrypt32 = NULL;
 
+    memset(&out_blob, 0, sizeof(out_blob));
     in_blob.pbData = bin_data;
     in_blob.cbData = (unsigned long)bin_len;
+    rc = C_ORM_ERROR_CRYPTO;
 
     hCrypt32 = LoadLibraryA("crypt32.dll");
     if (hCrypt32) {
@@ -953,25 +961,21 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_decrypt_token(
           pCryptUnprotectData(&in_blob, NULL, NULL, NULL, NULL,
                               C_ORM_CRYPTPROTECT_UI_FORBIDDEN, &out_blob)) {
         char *plain = NULL;
-        mrc = c_orm_system_malloc(out_blob.cbData + 1, (void **)&plain);
-        if (mrc != C_ORM_OK) {
-          LocalFree(out_blob.pbData);
-          FreeLibrary(hCrypt32);
-          c_orm_system_free(bin_data);
-          return mrc;
+        rc = c_orm_system_malloc(out_blob.cbData + 1, (void **)&plain);
+        if (rc == C_ORM_OK) {
+          memcpy(plain, out_blob.pbData, out_blob.cbData);
+          plain[out_blob.cbData] = '\0';
+          *out_plain_token = plain;
         }
-        memcpy(plain, out_blob.pbData, out_blob.cbData);
-        plain[out_blob.cbData] = '\0';
-        LocalFree(out_blob.pbData);
-        FreeLibrary(hCrypt32);
-        c_orm_system_free(bin_data);
-        *out_plain_token = plain;
-        return C_ORM_OK;
       }
+    }
+    if (out_blob.pbData) {
+      memset(out_blob.pbData, 0, out_blob.cbData);
+      LocalFree(out_blob.pbData);
+    }
+    if (hCrypt32) {
       FreeLibrary(hCrypt32);
     }
-    c_orm_system_free(bin_data);
-    return C_ORM_ERROR_CRYPTO;
   }
 #else
   {
@@ -981,44 +985,55 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_decrypt_token(
     unsigned char expected_tag[32];
     unsigned char diff = 0;
     char *plain = NULL;
-    c_orm_error_t rc;
+
+    memset(enc_key, 0, sizeof(enc_key));
+    memset(mac_key, 0, sizeof(mac_key));
+    memset(expected_tag, 0, sizeof(expected_tag));
 
     rc = c_orm_oauth2_get_subkeys(enc_key, mac_key);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(bin_data);
-      return rc;
+      goto decrypt_keys_cleanup;
     }
 
     rc = oauth2_hmac_sha256_2(mac_key, 32, bin_data, 12 + ct_len, NULL, 0,
                               expected_tag);
-    memset(mac_key, 0, sizeof(mac_key));
-
     for (i = 0; i < 32; ++i) {
       diff |= (unsigned char)(bin_data[12 + ct_len + i] ^ expected_tag[i]);
     }
-    memset(expected_tag, 0, sizeof(expected_tag));
     if (diff != 0) {
-      memset(enc_key, 0, sizeof(enc_key));
-      c_orm_system_free(bin_data);
-      return C_ORM_ERROR_CRYPTO;
+      rc = C_ORM_ERROR_CRYPTO;
+      goto decrypt_keys_cleanup;
     }
 
     rc = c_orm_system_malloc(ct_len + 1, (void **)&plain);
     if (rc != C_ORM_OK) {
-      memset(enc_key, 0, sizeof(enc_key));
-      c_orm_system_free(bin_data);
-      return rc;
+      goto decrypt_keys_cleanup;
     }
 
     rc = oauth2_chacha20_xor(enc_key, bin_data, bin_data + 12,
                              (unsigned char *)plain, ct_len);
-    memset(enc_key, 0, sizeof(enc_key));
-    c_orm_system_free(bin_data);
     plain[ct_len] = '\0';
     *out_plain_token = plain;
-    return rc;
+
+  decrypt_keys_cleanup:
+    memset(enc_key, 0, sizeof(enc_key));
+    memset(mac_key, 0, sizeof(mac_key));
+    memset(expected_tag, 0, sizeof(expected_tag));
   }
 #endif
+
+decrypt_bin_cleanup:
+  c_orm_system_free(bin_data);
+  return rc;
+}
+
+/**
+ * @brief Removes a partial or unpermissioned OAuth2 token file during cleanup.
+ * @param file_path Path to the token file to unlink.
+ * @return C_ORM_OK on removal or missing file, or IO error code.
+ */
+static c_orm_error_t oauth2_file_rm_cleanup_free(const char *file_path) {
+  return c_orm_fs_remove(file_path, NULL);
 }
 
 C_ORM_EXPORT c_orm_error_t c_orm_store_token_secure_at(
@@ -1026,6 +1041,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_store_token_secure_at(
   char *encrypted_access = NULL;
   char *encrypted_refresh = NULL;
   FILE *f = NULL;
+  int file_created = 0;
   c_orm_error_t rc;
 
   LOG_DEBUG("c_orm_store_token_secure_at: entered");
@@ -1038,28 +1054,41 @@ C_ORM_EXPORT c_orm_error_t c_orm_store_token_secure_at(
   rc = c_orm_oauth2_encrypt_token(
       token->access_token ? token->access_token : "", &encrypted_access);
   if (rc != C_ORM_OK) {
-    return rc;
+    goto cleanup;
   }
 
   rc = c_orm_oauth2_encrypt_token(
       token->refresh_token ? token->refresh_token : "", &encrypted_refresh);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(encrypted_access);
-    return rc;
+    goto cleanup;
   }
 
   rc = C_ORM_FOPEN(&f, file_path, "w");
   if (rc != C_ORM_OK) {
-    c_orm_system_free(encrypted_access);
-    c_orm_system_free(encrypted_refresh);
-    return C_ORM_ERROR_IO;
+    rc = C_ORM_ERROR_IO;
+    goto cleanup;
   }
+  file_created = 1;
   fprintf(f, "%s\n%s\n", encrypted_access, encrypted_refresh);
-  fclose(f);
+  {
+    int f_err = ferror(f);
+    c_orm_error_t c_rc = c_orm_fclose(f);
+    int io_err = (f_err != 0) + (c_rc != C_ORM_OK);
+    f = NULL;
+    if (io_err != 0) {
+      rc = C_ORM_ERROR_IO;
+      goto cleanup;
+    }
+  }
+  rc = c_orm_fs_set_owner_only_permissions(file_path);
 
+cleanup:
+  if ((rc != C_ORM_OK) * file_created) {
+    oauth2_file_rm_cleanup_free(file_path);
+  }
   c_orm_system_free(encrypted_access);
   c_orm_system_free(encrypted_refresh);
-  return c_orm_fs_set_owner_only_permissions(file_path);
+  return rc;
 }
 
 /**
@@ -1578,8 +1607,9 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_verify_client(c_orm_db_t *db,
  */
 C_ORM_EXPORT c_orm_error_t
 c_orm_oauth2_save_token(c_orm_db_t *db, const c_orm_oauth2_token_t *token) {
-  c_orm_query_t *query;
+  c_orm_query_t *query = NULL;
   c_orm_error_t rc;
+  c_orm_error_t fin_rc;
   int has_row;
 
   LOG_DEBUG("c_orm_oauth2_save_token: entered");
@@ -1597,88 +1627,77 @@ c_orm_oauth2_save_token(c_orm_db_t *db, const c_orm_oauth2_token_t *token) {
 
   rc = db->vtable->bind_string(query, 1, token->access_token);
   if (rc != C_ORM_OK) {
-    goto save_token_err;
+    goto cleanup;
   }
 
   if (token->refresh_token) {
     rc = db->vtable->bind_string(query, 2, token->refresh_token);
     if (rc != C_ORM_OK) {
-      goto save_token_err;
+      goto cleanup;
     }
   } else {
     rc = db->vtable->bind_null(query, 2);
     if (rc != C_ORM_OK) {
-      goto save_token_err;
+      goto cleanup;
     }
   }
 
   if (token->token_type) {
     rc = db->vtable->bind_string(query, 3, token->token_type);
     if (rc != C_ORM_OK) {
-      goto save_token_err;
+      goto cleanup;
     }
   } else {
     rc = db->vtable->bind_null(query, 3);
     if (rc != C_ORM_OK) {
-      goto save_token_err;
+      goto cleanup;
     }
   }
 
   rc = db->vtable->bind_int32(query, 4, token->expires_in);
   if (rc != C_ORM_OK) {
-    goto save_token_err;
+    goto cleanup;
   }
   rc = db->vtable->bind_int64(query, 5, token->created_at);
   if (rc != C_ORM_OK) {
-    goto save_token_err;
+    goto cleanup;
   }
 
   if (token->user_id) {
     rc = db->vtable->bind_string(query, 6, token->user_id);
     if (rc != C_ORM_OK) {
-      goto save_token_err;
+      goto cleanup;
     }
   } else {
     rc = db->vtable->bind_null(query, 6);
     if (rc != C_ORM_OK) {
-      goto save_token_err;
+      goto cleanup;
     }
   }
 
   if (token->scopes) {
     rc = db->vtable->bind_string(query, 7, token->scopes);
     if (rc != C_ORM_OK) {
-      goto save_token_err;
+      goto cleanup;
     }
   } else {
     rc = db->vtable->bind_null(query, 7);
     if (rc != C_ORM_OK) {
-      goto save_token_err;
+      goto cleanup;
     }
   }
 
   rc = db->vtable->step(query, &has_row);
-  if (rc != C_ORM_OK) {
-    if (rc != C_ORM_ERROR_NOT_FOUND) {
-      goto save_token_err;
-    }
+  if (rc == C_ORM_ERROR_NOT_FOUND) {
+    rc = C_ORM_OK;
   }
 
-  rc = c_orm_finalize_cached(db, query);
-  if (rc != C_ORM_OK) {
-    return rc;
+cleanup:
+  fin_rc = c_orm_finalize_cached(db, query);
+  if (fin_rc != C_ORM_OK) {
+    return fin_rc;
   }
-
   LOG_DEBUG("c_orm_oauth2_save_token: exiting");
-  return C_ORM_OK;
-
-save_token_err:;
-  {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK) {
-      return fin_rc;
-    }
-  }
   return rc;
 }
 
@@ -1831,8 +1850,9 @@ c_orm_oauth2_validate_scope(const char *granted_scopes,
  */
 C_ORM_EXPORT c_orm_error_t c_orm_oauth2_save_auth_code(
     c_orm_db_t *db, const c_orm_oauth2_auth_code_t *auth_code) {
-  c_orm_query_t *query;
+  c_orm_query_t *query = NULL;
   c_orm_error_t rc;
+  c_orm_error_t fin_rc;
   int has_row;
 
   LOG_DEBUG("c_orm_oauth2_save_auth_code: entered");
@@ -1850,84 +1870,73 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_save_auth_code(
 
   rc = db->vtable->bind_string(query, 1, auth_code->code);
   if (rc != C_ORM_OK) {
-    goto save_code_err;
+    goto cleanup;
   }
 
   if (auth_code->client_id) {
     rc = db->vtable->bind_string(query, 2, auth_code->client_id);
     if (rc != C_ORM_OK) {
-      goto save_code_err;
+      goto cleanup;
     }
   } else {
     rc = db->vtable->bind_null(query, 2);
     if (rc != C_ORM_OK) {
-      goto save_code_err;
+      goto cleanup;
     }
   }
 
   if (auth_code->redirect_uri) {
     rc = db->vtable->bind_string(query, 3, auth_code->redirect_uri);
     if (rc != C_ORM_OK) {
-      goto save_code_err;
+      goto cleanup;
     }
   } else {
     rc = db->vtable->bind_null(query, 3);
     if (rc != C_ORM_OK) {
-      goto save_code_err;
+      goto cleanup;
     }
   }
 
   if (auth_code->user_id) {
     rc = db->vtable->bind_string(query, 4, auth_code->user_id);
     if (rc != C_ORM_OK) {
-      goto save_code_err;
+      goto cleanup;
     }
   } else {
     rc = db->vtable->bind_null(query, 4);
     if (rc != C_ORM_OK) {
-      goto save_code_err;
+      goto cleanup;
     }
   }
 
   rc = db->vtable->bind_int64(query, 5, auth_code->expires_at);
   if (rc != C_ORM_OK) {
-    goto save_code_err;
+    goto cleanup;
   }
 
   if (auth_code->scopes) {
     rc = db->vtable->bind_string(query, 6, auth_code->scopes);
     if (rc != C_ORM_OK) {
-      goto save_code_err;
+      goto cleanup;
     }
   } else {
     rc = db->vtable->bind_null(query, 6);
     if (rc != C_ORM_OK) {
-      goto save_code_err;
+      goto cleanup;
     }
   }
 
   rc = db->vtable->step(query, &has_row);
-  if (rc != C_ORM_OK) {
-    if (rc != C_ORM_ERROR_NOT_FOUND) {
-      goto save_code_err;
-    }
+  if (rc == C_ORM_ERROR_NOT_FOUND) {
+    rc = C_ORM_OK;
   }
 
-  rc = c_orm_finalize_cached(db, query);
-  if (rc != C_ORM_OK) {
-    return rc;
+cleanup:
+  fin_rc = c_orm_finalize_cached(db, query);
+  if (fin_rc != C_ORM_OK) {
+    return fin_rc;
   }
-
   LOG_DEBUG("c_orm_oauth2_save_auth_code: exiting");
-  return C_ORM_OK;
-
-save_code_err:;
-  {
-    c_orm_error_t fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK) {
-      return fin_rc;
-    }
-  }
   return rc;
 }
 
@@ -1950,13 +1959,14 @@ C_ORM_EXPORT c_orm_error_t c_orm_oauth2_consume_auth_code(
     return C_ORM_ERROR_VALIDATION;
   }
 
+  memset(out_auth_code, 0, sizeof(*out_auth_code));
+
   rc = c_orm_transaction_begin(db);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_oauth2_consume_auth_code: begin transaction error");
     return rc;
   }
 
-  memset(out_auth_code, 0, sizeof(*out_auth_code));
   rc = c_orm_find_by_id_string(db, &c_orm_auth_code_meta, code, out_auth_code);
 
   if (rc != C_ORM_OK) {
@@ -1995,10 +2005,9 @@ consume_err:
  */
 C_ORM_EXPORT c_orm_error_t
 c_orm_oauth2_cleanup_expired_tokens(c_orm_db_t *db, int64_t current_time) {
-  c_orm_query_t *query;
+  c_orm_query_t *query = NULL;
   c_orm_error_t rc;
   c_orm_error_t fin_rc;
-
   int has_row;
 
   LOG_DEBUG("c_orm_oauth2_cleanup_expired_tokens: entered");
@@ -2017,27 +2026,18 @@ c_orm_oauth2_cleanup_expired_tokens(c_orm_db_t *db, int64_t current_time) {
 
   rc = db->vtable->bind_int64(query, 1, current_time);
   if (rc != C_ORM_OK) {
-    fin_rc = c_orm_finalize_cached(db, query);
-    if (fin_rc != C_ORM_OK) {
-      return fin_rc;
-    }
-    return rc;
+    goto cleanup;
   }
   rc = db->vtable->step(query, &has_row);
-  if (rc != C_ORM_OK) {
-    if (rc != C_ORM_ERROR_NOT_FOUND) {
-      fin_rc = c_orm_finalize_cached(db, query);
-      if (fin_rc != C_ORM_OK) {
-        return fin_rc;
-      }
-      return rc;
-    }
+  if (rc == C_ORM_ERROR_NOT_FOUND) {
+    rc = C_ORM_OK;
   }
+
+cleanup:
   fin_rc = c_orm_finalize_cached(db, query);
   if (fin_rc != C_ORM_OK) {
     return fin_rc;
   }
-
   LOG_DEBUG("c_orm_oauth2_cleanup_expired_tokens: exiting");
-  return C_ORM_OK;
+  return rc;
 }

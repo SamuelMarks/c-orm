@@ -408,26 +408,23 @@ static c_orm_error_t clone_table_list(const mem_table_t *src,
                                       mem_table_t **out_head) {
   mem_table_t *head = NULL;
   mem_table_t **tail = &head;
+  mem_table_t *nt = NULL;
   const mem_table_t *t;
   c_orm_error_t rc;
 
   *out_head = NULL;
 
   for (t = src; t != NULL; t = t->next) {
-    mem_table_t *nt = NULL;
     mem_row_t **rtail;
     const mem_row_t *r;
 
     rc = c_orm_system_calloc(1, sizeof(mem_table_t), (void **)&nt);
     if (rc != C_ORM_OK) {
-      mem_table_list_free(head);
-      return rc;
+      goto cleanup;
     }
     rc = C_ORM_STRDUP(t->name, &nt->name);
     if (rc != C_ORM_OK) {
-      c_orm_system_free(nt);
-      mem_table_list_free(head);
-      return rc;
+      goto cleanup;
     }
     memcpy(nt->col_names, t->col_names, sizeof(t->col_names));
     nt->num_col_names = t->num_col_names;
@@ -438,9 +435,7 @@ static c_orm_error_t clone_table_list(const mem_table_t *src,
       size_t ci;
       rc = c_orm_system_calloc(1, sizeof(mem_row_t), (void **)&nr);
       if (rc != C_ORM_OK) {
-        mem_table_list_free(nt);
-        mem_table_list_free(head);
-        return rc;
+        goto cleanup;
       }
       nr->num_cols = r->num_cols;
       if (r->num_cols > 0) {
@@ -448,9 +443,7 @@ static c_orm_error_t clone_table_list(const mem_table_t *src,
                                  (void **)&nr->columns);
         if (rc != C_ORM_OK) {
           c_orm_system_free(nr);
-          mem_table_list_free(nt);
-          mem_table_list_free(head);
-          return rc;
+          goto cleanup;
         }
         for (ci = 0; ci < r->num_cols; ci++) {
           rc = clone_mem_cell((const mem_cell_t *)r->columns[ci],
@@ -458,9 +451,7 @@ static c_orm_error_t clone_table_list(const mem_table_t *src,
           if (rc != C_ORM_OK) {
             nr->num_cols = ci;
             *rtail = nr;
-            mem_table_list_free(nt);
-            mem_table_list_free(head);
-            return rc;
+            goto cleanup;
           }
         }
       }
@@ -470,10 +461,16 @@ static c_orm_error_t clone_table_list(const mem_table_t *src,
 
     *tail = nt;
     tail = &nt->next;
+    nt = NULL;
   }
 
   *out_head = head;
   return C_ORM_OK;
+
+cleanup:
+  mem_table_list_free(nt);
+  mem_table_list_free(head);
+  return rc;
 }
 
 /**
@@ -1233,6 +1230,7 @@ static c_orm_error_t mem_prepare(c_orm_db_t *db, const char *sql,
     }
     return C_ORM_ERROR_SQL;
   }
+  *out_query = NULL;
   q = NULL;
   rc = c_orm_system_malloc(sizeof(c_orm_memory_query_t), (void **)&q);
   if (rc != C_ORM_OK) {
@@ -1243,8 +1241,7 @@ static c_orm_error_t mem_prepare(c_orm_db_t *db, const char *sql,
   rc = c_orm_system_calloc(MEM_MAX_PARAMS, sizeof(void *),
                            (void **)&q->bound_params);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(q);
-    return rc;
+    goto prepare_err;
   }
   q->db = ctx;
 
@@ -1671,9 +1668,10 @@ static c_orm_error_t materialize_select_rows(c_orm_memory_query_t *q,
 
   c_orm_system_free(q->result_rows);
   q->result_rows = NULL;
+  q->result_count = 0;
+  q->result_idx = 0;
+  q->use_result_array = 0;
   if (!t) {
-    q->result_count = 0;
-    q->result_idx = 0;
     q->use_result_array = 1;
     return C_ORM_OK;
   }
@@ -1687,6 +1685,7 @@ static c_orm_error_t materialize_select_rows(c_orm_memory_query_t *q,
         if (!arr) {
           rc = c_orm_system_malloc(ncap * sizeof(mem_row_t *), (void **)&narr);
           if (rc != C_ORM_OK) {
+            c_orm_system_free(arr);
             return rc;
           }
         } else {
@@ -1843,27 +1842,25 @@ static c_orm_error_t mem_step_core(c_orm_memory_query_t *q, int *out_has_row) {
   }
 
   if (q->type == MEM_QUERY_INSERT) {
-    mem_row_t *row;
+    mem_row_t *row = NULL;
+    void **cols = NULL;
     size_t i;
-    rc = find_or_create_table(q, &t);
-    if (rc != C_ORM_OK) {
-      return rc;
-    }
-    row = NULL;
     rc = c_orm_system_malloc(sizeof(mem_row_t), (void **)&row);
     if (rc != C_ORM_OK) {
-      return rc;
+      goto cleanup_insert;
     }
-    row->num_cols = q->num_bound;
-    row->columns = NULL;
     if (q->num_bound > 0) {
-      rc = c_orm_system_malloc(q->num_bound * sizeof(void *),
-                               (void **)&row->columns);
+      rc = c_orm_system_malloc(q->num_bound * sizeof(void *), (void **)&cols);
       if (rc != C_ORM_OK) {
-        c_orm_system_free(row);
-        return rc;
+        goto cleanup_insert;
       }
     }
+    rc = find_or_create_table(q, &t);
+    if (rc != C_ORM_OK) {
+      goto cleanup_insert;
+    }
+    row->num_cols = q->num_bound;
+    row->columns = cols;
     for (i = 0; i < q->num_bound; i++) {
       row->columns[i] = q->bound_params[i];
       q->bound_params[i] = NULL;
@@ -1879,6 +1876,11 @@ static c_orm_error_t mem_step_core(c_orm_memory_query_t *q, int *out_has_row) {
     t->head = row;
     LOG_DEBUG("mem_step: exit insert");
     return C_ORM_OK;
+
+  cleanup_insert:
+    c_orm_system_free(cols);
+    c_orm_system_free(row);
+    return rc;
   }
 
   if (q->type == MEM_QUERY_UPDATE) {
@@ -1980,7 +1982,6 @@ static c_orm_error_t mem_step_core(c_orm_memory_query_t *q, int *out_has_row) {
 
   if (q->type == MEM_QUERY_SELECT_ALL || q->type == MEM_QUERY_SELECT_PK) {
     if (!q->step_started) {
-      q->step_started = 1;
       t = q->db->tables;
       while (t && strcmp(t->name, q->table_name) != 0) {
         t = t->next;
@@ -1993,6 +1994,7 @@ static c_orm_error_t mem_step_core(c_orm_memory_query_t *q, int *out_has_row) {
       } else {
         q->current_row = t ? t->head : NULL;
       }
+      q->step_started = 1;
     } else if (!q->use_result_array && q->current_row) {
       q->current_row = q->current_row->next;
     }
@@ -2044,6 +2046,10 @@ static c_orm_error_t mem_step(c_orm_query_t *query, int *out_has_row) {
   end_t.tv_usec = 0;
 #endif
 
+  if (!out_has_row) {
+    return C_ORM_ERROR_STEP;
+  }
+
   if (owner_db && owner_db->slow_query_threshold_ms > 0) {
 #if defined(_WIN32) || defined(_WIN64)
     QueryPerformanceFrequency(&freq);
@@ -2088,6 +2094,14 @@ static c_orm_error_t mem_step(c_orm_query_t *query, int *out_has_row) {
         memcpy(log_msg + 12, q->table_name, tlen + 1);
         lrc = owner_db->log_cb(log_msg, owner_db->log_user_data);
         if (lrc != C_ORM_OK) {
+          *out_has_row = 0;
+          c_orm_system_free(q->result_rows);
+          q->result_rows = NULL;
+          q->result_count = 0;
+          q->result_idx = 0;
+          q->use_result_array = 0;
+          q->current_row = NULL;
+          q->step_started = 0;
           return lrc;
         }
       }
@@ -2551,6 +2565,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_memory_connect(const char *url,
     LOG_DEBUG("c_orm_memory_connect: validation error");
     return C_ORM_ERROR_MEMORY;
   }
+  *out_db = NULL;
 
   rc = c_orm_system_malloc(sizeof(c_orm_memory_db_t), (void **)&ctx);
   if (rc != C_ORM_OK) {
@@ -2562,16 +2577,14 @@ C_ORM_EXPORT c_orm_error_t c_orm_memory_connect(const char *url,
     rc = C_ORM_STRCPY(ctx->last_trace, sizeof(ctx->last_trace),
                       "[MemoryDriver] OK");
     if (rc != C_ORM_OK) {
-      frc = c_orm_system_free(ctx);
-      return (frc != C_ORM_OK) ? frc : rc;
+      goto cleanup;
     }
   }
 
   rc = c_orm_system_malloc(sizeof(c_orm_db_t), (void **)&db);
   if (rc != C_ORM_OK) {
     LOG_DEBUG("c_orm_memory_connect: OOM");
-    frc = c_orm_system_free(ctx);
-    return (frc != C_ORM_OK) ? frc : rc;
+    goto cleanup;
   }
   memset(db, 0, sizeof(*db));
 
@@ -2583,4 +2596,8 @@ C_ORM_EXPORT c_orm_error_t c_orm_memory_connect(const char *url,
   *out_db = db;
   LOG_DEBUG("c_orm_memory_connect: exit");
   return C_ORM_OK;
+
+cleanup:
+  frc = c_orm_system_free(ctx);
+  return (frc != C_ORM_OK) ? frc : rc;
 }

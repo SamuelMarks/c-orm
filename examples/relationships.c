@@ -77,15 +77,6 @@ static c_orm_error_t rel_relations_cleanup_free(const c_orm_table_meta_t *meta,
   return c_orm_free_relations(meta, obj);
 }
 
-/**
- * @brief Disconnects `db` during error cleanup.
- * @param db Database connection handle.
- * @return C_ORM_OK on success, or driver disconnect error code.
- */
-static c_orm_error_t rel_conn_cleanup_free(c_orm_db_t *db) {
-  return db->vtable->disconnect(db);
-}
-
 c_orm_error_t run_relationships_ops(c_orm_db_t *db, const char *rel_name,
                                     int op_mode);
 c_orm_error_t run_relationships_example(const char *db_path);
@@ -211,26 +202,24 @@ c_orm_error_t run_relationships_ops(c_orm_db_t *db, const char *rel_name,
   rc = c_orm_find_with_relations_int32(db, &user_m, new_user.id, paths, 2,
                                        &fetched);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(fetched.username);
-    rel_relations_cleanup_free(&user_m, &fetched);
-    return rc;
+    goto cleanup_fetched;
   }
 
   printf("Found User: %s (ID: %d)\n", fetched.username, fetched.id);
   printf("  -> Roles loaded: %d\n", (int)fetched.roles.data.length);
   printf("     First Role ID: %d\n", fetched.roles.data.data[0].id);
 
-  c_orm_system_free(fetched.username);
-  rel_relations_cleanup_free(&user_m, &fetched);
-
   printf("Demonstrating Cascade Delete (Cleans User, Posts, and Join Table "
          "rows)...\n");
   rc = c_orm_delete(db, &user_m, &new_user);
-  if (rc != C_ORM_OK)
-    return rc;
+  if (rc == C_ORM_OK) {
+    printf("Alice Deleted Safely.\n");
+  }
 
-  printf("Alice Deleted Safely.\n");
-  return C_ORM_OK;
+cleanup_fetched:
+  c_orm_system_free(fetched.username);
+  rel_relations_cleanup_free(&user_m, &fetched);
+  return rc;
 }
 
 /**
@@ -250,15 +239,17 @@ c_orm_error_t run_relationships_example(const char *db_path) {
   printf("Connecting to memory DB...\n");
   rc = c_orm_sqlite_connect(db_path, &db);
   if (rc != C_ORM_OK)
-    return rc;
+    goto cleanup;
 
   rc = run_relationships_ops(db, "roles", 0);
-  if (rc != C_ORM_OK) {
-    rel_conn_cleanup_free(db);
-    return rc;
-  }
 
-  return db->vtable->disconnect(db);
+cleanup:
+  if (db) {
+    c_orm_error_t disc_rc = db->vtable->disconnect(db);
+    rc = (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)disc_rc);
+  }
+  return rc;
 }
 
 int main(void);
