@@ -8,6 +8,12 @@
 #define C_ORM_TEST_ODBC_COMMON_H
 
 /* clang-format off */
+#if !defined(_WIN32) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 600
+#endif
+#if !defined(_WIN32) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE 1
+#endif
 #include "c_orm_api.h"
 #include "c_orm_decimal.h"
 #include "c_orm_ebcdic.h"

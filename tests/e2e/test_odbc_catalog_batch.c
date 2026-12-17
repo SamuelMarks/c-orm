@@ -243,17 +243,18 @@ enum greatest_test_res test_odbc_exhaustive_branches_and_oom(void) {
   }
 
   /* 3. Handle/diag introspection & connect error paths */
-  test_odbc_reset_mock_state();
-  test_odbc_build_mock_odbc_api(&mock_api);
+  ASSERT_EQ(C_ORM_OK, test_odbc_reset_mock_state());
+  ASSERT_EQ(C_ORM_OK, test_odbc_build_mock_odbc_api(&mock_api));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_set_mock_api(&mock_api));
 
   ASSERT_EQ(C_ORM_ERROR_NULL_POINTER, c_orm_odbc_connect(NULL, &db));
   ASSERT_EQ(C_ORM_ERROR_NULL_POINTER, c_orm_odbc_connect("odbc://h/d", NULL));
   ASSERT_EQ(C_ORM_ERROR_VALIDATION, c_orm_odbc_connect("odbc://", &db));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_set_mock_api(NULL));
-  test_odbc_set_test_env("C_ORM_ODBC_LIB", "/nonexistent_odbc_999.so");
+  ASSERT_EQ(C_ORM_OK, test_odbc_set_test_env("C_ORM_ODBC_LIB",
+                                             "/nonexistent_odbc_999.so"));
   ASSERT_EQ(C_ORM_ERROR_DRIVER_LOAD, c_orm_odbc_connect("odbc://h/d", &db));
-  test_odbc_set_test_env("C_ORM_ODBC_LIB", "");
+  ASSERT_EQ(C_ORM_OK, test_odbc_set_test_env("C_ORM_ODBC_LIB", ""));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_set_mock_api(&mock_api));
 
   ASSERT_EQ(C_ORM_ERROR_NULL_POINTER,
@@ -309,7 +310,7 @@ enum greatest_test_res test_odbc_exhaustive_branches_and_oom(void) {
     fake_db->driver_data = &bad_magic;
     ASSERT_EQ(C_ORM_OK, vt->disconnect(fake_db));
   }
-  test_odbc_build_mock_odbc_api(&mock_api);
+  ASSERT_EQ(C_ORM_OK, test_odbc_build_mock_odbc_api(&mock_api));
 
   /* prefer_wide = 1 when W functions are NULL -> falls back to ANSI */
   mock_api.SQLDriverConnectW = NULL;
@@ -331,7 +332,7 @@ enum greatest_test_res test_odbc_exhaustive_branches_and_oom(void) {
   }
   ASSERT_EQ(C_ORM_OK, vt->finalize(q));
   ASSERT_EQ(C_ORM_OK, vt->disconnect(db));
-  test_odbc_build_mock_odbc_api(&mock_api);
+  ASSERT_EQ(C_ORM_OK, test_odbc_build_mock_odbc_api(&mock_api));
 
   /* Non-ODBC & NULL handle checks on introspection & harvest_diag */
   {
@@ -453,11 +454,11 @@ enum greatest_test_res test_odbc_exhaustive_branches_and_oom(void) {
     c_orm_odbc_harvest_diag(db, C_ORM_SQL_HANDLE_DBC, &test_odbc_g_dummy_dbc,
                             "op", C_ORM_ERROR_SQL);
     ASSERT_EQ(C_ORM_OK, vt->disconnect(db));
-    test_odbc_build_mock_odbc_api(&mock_api);
+    ASSERT_EQ(C_ORM_OK, test_odbc_build_mock_odbc_api(&mock_api));
   }
 
   /* 5. Prepare, bind_*, step, streaming, getters, transactions */
-  test_odbc_reset_mock_state();
+  ASSERT_EQ(C_ORM_OK, test_odbc_reset_mock_state());
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_connect_raw(&mock_api, "DSN=x", "db2", NULL, 0,
                                              0, 1, &db));
   /* NULL/invalid args on vtable methods */
@@ -1325,8 +1326,8 @@ enum greatest_test_res test_odbc_exhaustive_branches_and_oom(void) {
       }
     }
     test_odbc_g_oom_countdown = -1;
-    c_orm_reset_allocators();
-    test_odbc_build_mock_odbc_api(&mock_api);
+    ASSERT_EQ(C_ORM_OK, c_orm_reset_allocators());
+    ASSERT_EQ(C_ORM_OK, test_odbc_build_mock_odbc_api(&mock_api));
 
     /* Exhaustive error percolation & Safe CRT branches */
     {

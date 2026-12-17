@@ -129,7 +129,8 @@ TEST test_odbc_loader_and_populate(void) {
   ASSERT_EQ(C_ORM_ERROR_NULL_POINTER, c_orm_odbc_load_driver_manager(NULL));
 
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_reset_loader());
-  test_odbc_set_test_env("C_ORM_ODBC_LIB", "/nonexistent_c_orm_odbc_9999.so");
+  ASSERT_EQ(C_ORM_OK, test_odbc_set_test_env(
+                          "C_ORM_ODBC_LIB", "/nonexistent_c_orm_odbc_9999.so"));
   ASSERT_EQ(C_ORM_ERROR_DRIVER_LOAD, c_orm_odbc_load_driver_manager(&loaded));
 
   /* Open real OS library lacking SQL* symbols -> exercises os_open/sym/close */
@@ -142,9 +143,9 @@ TEST test_odbc_loader_and_populate(void) {
   ASSERT_EQ(C_ORM_OK, test_odbc_set_test_env("C_ORM_ODBC_LIB", "libc.so.6"));
 #endif
   ASSERT_EQ(C_ORM_ERROR_DRIVER_LOAD, c_orm_odbc_load_driver_manager(&loaded));
-  test_odbc_set_test_env("C_ORM_ODBC_LIB", "");
+  ASSERT_EQ(C_ORM_OK, test_odbc_set_test_env("C_ORM_ODBC_LIB", ""));
 
-  test_odbc_build_mock_odbc_api(&api);
+  ASSERT_EQ(C_ORM_OK, test_odbc_build_mock_odbc_api(&api));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_set_mock_api(&api));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_load_driver_manager(&loaded));
   ASSERT_EQ(&api, loaded);
@@ -290,8 +291,8 @@ TEST test_odbc_crud_types_and_streaming(void) {
   int slow_cnt = 0;
   static const unsigned char bin_in[4] = {0x01, 0x00, 0xFE, 0xFF};
 
-  test_odbc_reset_mock_state();
-  test_odbc_build_mock_odbc_api(&mock_api);
+  ASSERT_EQ(C_ORM_OK, test_odbc_reset_mock_state());
+  ASSERT_EQ(C_ORM_OK, test_odbc_build_mock_odbc_api(&mock_api));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_set_mock_api(&mock_api));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_get_vtable(&vt));
   ASSERT(vt != NULL);
@@ -428,8 +429,8 @@ TEST test_odbc_wide_diag_tx_batch_and_oom(void) {
   size_t tcount = 0;
   size_t processed = 0;
 
-  test_odbc_reset_mock_state();
-  test_odbc_build_mock_odbc_api(&mock_api);
+  ASSERT_EQ(C_ORM_OK, test_odbc_reset_mock_state());
+  ASSERT_EQ(C_ORM_OK, test_odbc_build_mock_odbc_api(&mock_api));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_set_mock_api(&mock_api));
 
   /* Wide connection (prefer_wide = 1) */
@@ -548,7 +549,7 @@ TEST test_odbc_wide_diag_tx_batch_and_oom(void) {
       c_orm_odbc_connect_raw(&mock_api, "MY_DSN", "odbc", NULL, 0, 1, 0, &db));
 
   /* Explicit ANSI connection & prepare/diag path (prefer_wide = 0) */
-  test_odbc_build_mock_odbc_api(&mock_api);
+  ASSERT_EQ(C_ORM_OK, test_odbc_build_mock_odbc_api(&mock_api));
   {
     c_orm_db_t *ansi_db = NULL;
     c_orm_query_t *aq = NULL;
@@ -575,7 +576,7 @@ TEST test_odbc_wide_diag_tx_batch_and_oom(void) {
 
   /* OOM fault injection sweep across connect + prepare + batch */
 #ifdef C_ORM_TEST_ALLOCATOR
-  test_odbc_build_mock_odbc_api(&mock_api);
+  ASSERT_EQ(C_ORM_OK, test_odbc_build_mock_odbc_api(&mock_api));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_set_mock_api(&mock_api));
   {
     int step_n;
@@ -806,7 +807,7 @@ TEST test_odbc_loader_exhaustive(void) {
   ASSERT_EQ(C_ORM_ERROR_NULL_POINTER, c_orm_db2_load_cli(NULL, &is_direct));
 
   /* Mock Db2 API with NULL and non-NULL out_is_direct_db2_cli */
-  test_odbc_build_mock_odbc_api(&api);
+  ASSERT_EQ(C_ORM_OK, test_odbc_build_mock_odbc_api(&api));
   ASSERT_EQ(C_ORM_OK, c_orm_db2_set_mock_api(&api, 0));
   ASSERT_EQ(C_ORM_OK, c_orm_db2_load_cli(&loaded, &is_direct));
   ASSERT_EQ(0, is_direct);
@@ -824,21 +825,20 @@ TEST test_odbc_loader_exhaustive(void) {
 
   /* 1. C_ORM_ODBC_LIB success + cached reload + reset closing handle */
   g_dl_mode = 1;
-  test_odbc_set_test_env("C_ORM_ODBC_LIB", "/fake/libodbc_custom.so");
+  ASSERT_EQ(C_ORM_OK, test_odbc_set_test_env("C_ORM_ODBC_LIB",
+                                             "/fake/libodbc_custom.so"));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_load_driver_manager(&loaded));
   ASSERT(loaded != NULL);
   /* Second call hits g_odbc_dyn_loaded cache */
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_load_driver_manager(&loaded));
-  test_odbc_set_test_env("C_ORM_ODBC_LIB", "");
+  ASSERT_EQ(C_ORM_OK, test_odbc_set_test_env("C_ORM_ODBC_LIB", ""));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_reset_loader());
   ASSERT_EQ(1, g_dl_closed);
 
   /* 2. Default ODBC candidates loop success (with env var completely unset) */
-#if !defined(_WIN32)
-  ASSERT_EQ(0, unsetenv("C_ORM_ODBC_LIB"));
-  ASSERT_EQ(0, unsetenv("C_ORM_DB2_LIB"));
-  ASSERT_EQ(0, unsetenv("IBM_DB_HOME"));
-#endif
+  ASSERT_EQ(C_ORM_OK, c_orm_unsetenv("C_ORM_ODBC_LIB"));
+  ASSERT_EQ(C_ORM_OK, c_orm_unsetenv("C_ORM_DB2_LIB"));
+  ASSERT_EQ(C_ORM_OK, c_orm_unsetenv("IBM_DB_HOME"));
   g_dl_mode = 1;
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_load_driver_manager(&loaded));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_reset_loader());
@@ -852,7 +852,8 @@ TEST test_odbc_loader_exhaustive(void) {
   /* 4. C_ORM_DB2_LIB fail & success (both NULL & non-NULL out_is_direct) +
    * cached reload (NULL & non-NULL out_is_direct) */
   g_dl_mode = 0;
-  test_odbc_set_test_env("C_ORM_DB2_LIB", "/fake/libdb2_bad.so");
+  ASSERT_EQ(C_ORM_OK,
+            test_odbc_set_test_env("C_ORM_DB2_LIB", "/fake/libdb2_bad.so"));
   ASSERT_EQ(C_ORM_ERROR_DRIVER_LOAD, c_orm_db2_load_cli(&loaded, &is_direct));
   g_dl_mode = 1;
   ASSERT_EQ(C_ORM_OK, c_orm_db2_load_cli(&loaded, NULL));
@@ -862,15 +863,14 @@ TEST test_odbc_loader_exhaustive(void) {
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_reset_loader());
   ASSERT_EQ(C_ORM_OK, c_orm_db2_load_cli(&loaded, &is_direct));
   ASSERT_EQ(1, is_direct);
-  test_odbc_set_test_env("C_ORM_DB2_LIB", "");
-#if !defined(_WIN32)
-  ASSERT_EQ(0, unsetenv("C_ORM_DB2_LIB"));
-#endif
+  ASSERT_EQ(C_ORM_OK, test_odbc_set_test_env("C_ORM_DB2_LIB", ""));
+  ASSERT_EQ(C_ORM_OK, c_orm_unsetenv("C_ORM_DB2_LIB"));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_reset_loader());
 
   /* 5. IBM_DB_HOME success (NULL & non-NULL out_is_direct) + Safe CRT fail +
    * candidate fail falling through to db2_candidates */
-  test_odbc_set_test_env("IBM_DB_HOME", "/opt/ibm/clidriver");
+  ASSERT_EQ(C_ORM_OK,
+            test_odbc_set_test_env("IBM_DB_HOME", "/opt/ibm/clidriver"));
   g_dl_mode = 1;
   ASSERT_EQ(C_ORM_OK, c_orm_db2_load_cli(&loaded, &is_direct));
   ASSERT_EQ(1, is_direct);
@@ -880,41 +880,42 @@ TEST test_odbc_loader_exhaustive(void) {
 
   /* Sweep countdown 0..4 so C_ORM_GETENV + c_orm_fs_join_path failure in
    * C_ORM_ODBC_LIB, C_ORM_DB2_LIB, and IBM_DB_HOME are hit */
-  test_odbc_set_test_env("C_ORM_ODBC_LIB", "/opt/mock_odbc.so");
+  ASSERT_EQ(C_ORM_OK,
+            test_odbc_set_test_env("C_ORM_ODBC_LIB", "/opt/mock_odbc.so"));
   c_orm_mock_safe_crt_countdown = 0;
   ASSERT_NEQ(C_ORM_OK, c_orm_odbc_load_driver_manager(&loaded));
   c_orm_mock_safe_crt_countdown = -1;
-  test_odbc_set_test_env("C_ORM_ODBC_LIB", "");
+  ASSERT_EQ(C_ORM_OK, test_odbc_set_test_env("C_ORM_ODBC_LIB", ""));
 
-  test_odbc_set_test_env("C_ORM_DB2_LIB", "/opt/mock_db2.so");
+  ASSERT_EQ(C_ORM_OK,
+            test_odbc_set_test_env("C_ORM_DB2_LIB", "/opt/mock_db2.so"));
   c_orm_mock_safe_crt_countdown = 0;
   ASSERT_NEQ(C_ORM_OK, c_orm_db2_load_cli(&loaded, &is_direct));
   c_orm_mock_safe_crt_countdown = -1;
-  test_odbc_set_test_env("C_ORM_DB2_LIB", "");
-#if !defined(_WIN32)
-  ASSERT_EQ(0, unsetenv("C_ORM_DB2_LIB"));
-#endif
+  ASSERT_EQ(C_ORM_OK, test_odbc_set_test_env("C_ORM_DB2_LIB", ""));
+  ASSERT_EQ(C_ORM_OK, c_orm_unsetenv("C_ORM_DB2_LIB"));
 
   for (idx = 0; idx < 4; idx++) {
     g_dl_mode = 0;
     c_orm_mock_safe_crt_countdown = idx;
-    c_orm_db2_load_cli(&loaded, &is_direct);
+    ASSERT_NEQ(C_ORM_OK, c_orm_db2_load_cli(&loaded, &is_direct));
     c_orm_mock_safe_crt_countdown = -1;
-    c_orm_odbc_reset_loader();
+    ASSERT_EQ(C_ORM_OK, c_orm_odbc_reset_loader());
   }
   c_orm_mock_cfs_fail = 1;
   ASSERT_EQ(C_ORM_ERROR_MEMORY, c_orm_db2_load_cli(&loaded, &is_direct));
   c_orm_mock_cfs_fail = 0;
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_reset_loader());
 
-  test_odbc_set_test_env("IBM_DB_HOME", "/opt/IBM_HOME_BAD");
+  ASSERT_EQ(C_ORM_OK,
+            test_odbc_set_test_env("IBM_DB_HOME", "/opt/IBM_HOME_BAD"));
   g_dl_mode = 3; /* IBM_DB_HOME fails, db2_candidates succeeds */
   ASSERT_EQ(C_ORM_OK, c_orm_db2_load_cli(&loaded, &is_direct));
   ASSERT_EQ(1, is_direct);
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_reset_loader());
   ASSERT_EQ(C_ORM_OK, c_orm_db2_load_cli(&loaded, NULL));
   ASSERT_EQ(C_ORM_OK, c_orm_odbc_reset_loader());
-  test_odbc_set_test_env("IBM_DB_HOME", "");
+  ASSERT_EQ(C_ORM_OK, test_odbc_set_test_env("IBM_DB_HOME", ""));
 
   /* 6. Db2 candidates fail -> falls back to ODBC Driver Manager */
   g_dl_mode = 2;
