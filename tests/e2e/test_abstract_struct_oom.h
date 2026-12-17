@@ -87,14 +87,14 @@ static void mock_parson_free(void *ptr) { free(ptr); }
  * @brief Forward declaration for test_abstract_struct_oom_coverage.
  * @return GREATEST test result.
  */
-static enum greatest_test_res test_abstract_struct_oom_coverage(void);
+enum greatest_test_res test_abstract_struct_oom_coverage(void);
 
 /**
  * @brief Comprehensive OOM coverage tests for abstract struct operations and
  * serializations.
  * @return GREATEST test result.
  */
-TEST test_abstract_struct_oom_coverage(void) {
+enum greatest_test_res test_abstract_struct_oom_coverage(void) {
   cdd_c_abstract_struct_array_t arr;
   cdd_c_abstract_struct_t astruct;
   cdd_c_variant_t v;

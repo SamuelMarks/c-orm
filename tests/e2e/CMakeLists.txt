@@ -68,9 +68,27 @@ if(C_ORM_BUILD_TESTS)
             test_cli_exec.c
             test_db_stubs.c
             test_e2e.c
+            test_api_helpers.c
+            test_api_collections.c
+            test_api_crud.c
+            test_api_exhaust_sb.c
+            test_api_exhaust_types.c
+            test_api_exhaust_fuzz.c
+            test_api_hydration.c
+            test_api_hydration_types.c
+            test_api_relations.c
+            test_api_transactions.c
+            test_api_driver_edges.c
+            test_api_tx_faults.c
+            test_api_oom_sweep.c
+            test_api_oom_sweep_ext.c
+            test_api_batch_shard.c
+            test_api_null_deep.c
+            test_api_reflection_n1.c
             test_api_coverage.c
             test_generic.c
             test_abstract_struct.c
+            test_abstract_struct_drivers.c
             test_cdd_c_ir.c
             test_query_projection.c
             test_c_orm_sql.c
@@ -82,21 +100,28 @@ if(C_ORM_BUILD_TESTS)
             test_inline_macros.c
             test_memory_driver.c
             test_migrations.c
+            test_migrations_odbc_db2.c
             test_oom_coverage.c
             test_codegen_coverage.c
             test_query_builder_coverage.c
             test_orm_gen.c
             test_query_coverage.c
+            test_query_fluent_branches.c
+            test_query_dml_dialects.c
             test_relations.c
             test_sqlite_driver.c
             test_string_builder.c
             test_sql_parser.c
             test_oauth2.c
             test_models_coverage.c
+            test_odbc_mock.c
             test_odbc_driver.c
+            test_odbc_catalog_batch.c
             test_db2_driver.c
             test_db2_dialect.c
             test_copybook.c
+            test_copybook_wire_exhaust.c
+            test_copybook_codegen_exhaust.c
             test_pool_optimistic.c
         LIBS
             c-orm-async
@@ -106,6 +131,7 @@ if(C_ORM_BUILD_TESTS)
             ${_c_orm_sqlite_target}
         INCLUDES
             "${PROJECT_SOURCE_DIR}/tests"
+            "${CMAKE_CURRENT_SOURCE_DIR}"
             "${CMAKE_CURRENT_BINARY_DIR}"
         DEFINES
             ${_e2e_defines}

@@ -1,20 +1,18 @@
 /**
- * @file test_api_relations.h
- * @brief Relationship, association, and eager loading tests for C ORM API.
+ * @file test_api_relations.c
+ * @brief Eager JOIN loading, lazy relationship loading, attach/detach/sync, and
+ * relation error branch tests.
  */
 
-#ifndef TEST_API_RELATIONS_H
-#define TEST_API_RELATIONS_H
-
 /* clang-format off */
-#include "test_api_helpers.h"
+#include "test_api_common.h"
 /* clang-format on */
 
 /**
  * @brief Tests API relation operation: find all and find with relations deep.
  * @return GREATEST test result.
  */
-TEST test_api_find_all_and_find_with_relations_deep(void) {
+enum greatest_test_res test_api_find_all_and_find_with_relations_deep(void) {
   struct ExtendedParent parents[2];
   struct Generic_Array out_arr;
   c_orm_column_meta_t p_cols[3];
@@ -112,10 +110,10 @@ TEST test_api_find_all_and_find_with_relations_deep(void) {
   p_meta.query_select_by_pk = "SELECT * FROM parents WHERE id=?";
   p_meta.query_select_all = "SELECT * FROM parents";
 
-  custom_vt = g_vt;
-  custom_db = g_db;
-  custom_vt.step = mock_step_sequence;
-  custom_vt.get_int32 = mock_get_int32_fk;
+  custom_vt = test_api_g_vt;
+  custom_db = test_api_g_db;
+  custom_vt.step = test_api_mock_step_sequence;
+  custom_vt.get_int32 = test_api_mock_get_int32_fk;
   custom_db.vtable = &custom_vt;
 
   /* 1. Test c_orm_find_all_with_relation with ONE_TO_MANY, custom filter, and
@@ -125,8 +123,8 @@ TEST test_api_find_all_and_find_with_relations_deep(void) {
   memcpy(out_arr.data, parents, 2 * sizeof(struct ExtendedParent));
   out_arr.length = 2;
   out_arr.capacity = 2;
-  g_step_count = 2;       /* Returns 2 child rows, then stops */
-  g_mock_child_fk_id = 1; /* Both belongs to parent 1 */
+  test_api_g_step_count = 2;       /* Returns 2 child rows, then stops */
+  test_api_g_mock_child_fk_id = 1; /* Both belongs to parent 1 */
   ASSERT_EQ(C_ORM_OK, c_orm_find_all_with_relation(&custom_db, &p_meta,
                                                    "children_o2m", &out_arr));
   {
@@ -144,8 +142,8 @@ TEST test_api_find_all_and_find_with_relations_deep(void) {
   memcpy(out_arr.data, parents, 2 * sizeof(struct ExtendedParent));
   out_arr.length = 2;
   out_arr.capacity = 2;
-  g_step_count = 0; /* Standard mock_step returns 1 row */
-  ASSERT_EQ(C_ORM_OK, c_orm_find_all_with_relation(&g_db, &p_meta,
+  test_api_g_step_count = 0; /* Standard mock_step returns 1 row */
+  ASSERT_EQ(C_ORM_OK, c_orm_find_all_with_relation(&test_api_g_db, &p_meta,
                                                    "children_o2m", &out_arr));
   {
     struct ExtendedParent *p_res = (struct ExtendedParent *)out_arr.data;
@@ -161,9 +159,9 @@ TEST test_api_find_all_and_find_with_relations_deep(void) {
   memcpy(out_arr.data, parents, 2 * sizeof(struct ExtendedParent));
   out_arr.length = 2;
   out_arr.capacity = 2;
-  g_step_count = 0;
-  ASSERT_EQ(C_ORM_OK, c_orm_find_all_with_relation(&g_db, &p_meta, "child_o2o",
-                                                   &out_arr));
+  test_api_g_step_count = 0;
+  ASSERT_EQ(C_ORM_OK, c_orm_find_all_with_relation(&test_api_g_db, &p_meta,
+                                                   "child_o2o", &out_arr));
   {
     struct ExtendedParent *p_res = (struct ExtendedParent *)out_arr.data;
     c_orm_system_free(p_res[0].child_o2o);
@@ -186,7 +184,7 @@ TEST test_api_find_all_and_find_with_relations_deep(void) {
  * @brief Tests API relation operation: load relation branches.
  * @return GREATEST test result.
  */
-TEST test_api_load_relation_branches(void) {
+enum greatest_test_res test_api_load_relation_branches(void) {
   struct NullableParent np;
   c_orm_column_meta_t cols[2];
   c_orm_relation_meta_t rels[2];
@@ -242,15 +240,16 @@ TEST test_api_load_relation_branches(void) {
 
   /* 1. target_relation >= num_relations */
   ASSERT_EQ(C_ORM_ERROR_NOT_FOUND,
-            c_orm_load_relation_ext(&g_db, &np, &meta, 5, 0, 0));
+            c_orm_load_relation_ext(&test_api_g_db, &np, &meta, 5, 0, 0));
 
   /* 2. target_meta is NULL */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
-            c_orm_load_relation_ext(&g_db, &np, &meta, 1, 0, 0));
+            c_orm_load_relation_ext(&test_api_g_db, &np, &meta, 1, 0, 0));
 
   /* 3. Nullable FK is NULL -> returns C_ORM_OK inherently empty */
   np.belongs_to_id = NULL;
-  ASSERT_EQ(C_ORM_OK, c_orm_load_relation_ext(&g_db, &np, &meta, 0, 0, 0));
+  ASSERT_EQ(C_ORM_OK,
+            c_orm_load_relation_ext(&test_api_g_db, &np, &meta, 0, 0, 0));
 
   PASS();
 }
@@ -259,7 +258,7 @@ TEST test_api_load_relation_branches(void) {
  * @brief Tests API relation operation: attach detach sync error branches.
  * @return GREATEST test result.
  */
-TEST test_api_attach_detach_sync_error_branches(void) {
+enum greatest_test_res test_api_attach_detach_sync_error_branches(void) {
   struct ExtendedParent parent;
   struct NestedChild child;
   c_orm_relation_meta_t bad_rel[1];
@@ -306,34 +305,34 @@ TEST test_api_attach_detach_sync_error_branches(void) {
   p_meta.num_relations = 1;
 
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
-            c_orm_attach(&g_db, &p_meta, &parent, "m2m", &child));
+            c_orm_attach(&test_api_g_db, &p_meta, &parent, "m2m", &child));
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
-            c_orm_detach(&g_db, &p_meta, &parent, "m2m", &child));
+            c_orm_detach(&test_api_g_db, &p_meta, &parent, "m2m", &child));
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
-            c_orm_sync(&g_db, &p_meta, &parent, "m2m", &child, 1));
+            c_orm_sync(&test_api_g_db, &p_meta, &parent, "m2m", &child, 1));
 
   /* 2. c_orm_attach and c_orm_detach with unsupported relation type */
   bad_rel[0].type = (c_orm_relation_type_t)99;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
-            c_orm_attach(&g_db, &p_meta, &parent, "m2m", &child));
+            c_orm_attach(&test_api_g_db, &p_meta, &parent, "m2m", &child));
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
-            c_orm_detach(&g_db, &p_meta, &parent, "m2m", &child));
+            c_orm_detach(&test_api_g_db, &p_meta, &parent, "m2m", &child));
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
-            c_orm_sync(&g_db, &p_meta, &parent, "m2m", &child, 1));
+            c_orm_sync(&test_api_g_db, &p_meta, &parent, "m2m", &child, 1));
 
   /* 3. c_orm_attach ONE_TO_MANY with invalid local_key or foreign_key */
   bad_rel[0].type = C_ORM_RELATION_ONE_TO_MANY;
   bad_rel[0].local_key = "nonexistent";
   bad_rel[0].foreign_key = "id";
   ASSERT_EQ(C_ORM_ERROR_NOT_FOUND,
-            c_orm_attach(&g_db, &p_meta, &parent, "m2m", &child));
+            c_orm_attach(&test_api_g_db, &p_meta, &parent, "m2m", &child));
 
   bad_rel[0].local_key = "id";
   bad_rel[0].foreign_key = "nonexistent";
   ASSERT_EQ(C_ORM_ERROR_NOT_FOUND,
-            c_orm_attach(&g_db, &p_meta, &parent, "m2m", &child));
+            c_orm_attach(&test_api_g_db, &p_meta, &parent, "m2m", &child));
   ASSERT_EQ(C_ORM_ERROR_NOT_FOUND,
-            c_orm_detach(&g_db, &p_meta, &parent, "m2m", &child));
+            c_orm_detach(&test_api_g_db, &p_meta, &parent, "m2m", &child));
 
   /* 4. c_orm_attach MANY_TO_MANY with invalid local_key or foreign_key */
   bad_rel[0].type = C_ORM_RELATION_MANY_TO_MANY;
@@ -343,16 +342,16 @@ TEST test_api_attach_detach_sync_error_branches(void) {
   bad_rel[0].local_key = "nonexistent";
   bad_rel[0].foreign_key = "id";
   ASSERT_EQ(C_ORM_ERROR_NOT_FOUND,
-            c_orm_attach(&g_db, &p_meta, &parent, "m2m", &child));
+            c_orm_attach(&test_api_g_db, &p_meta, &parent, "m2m", &child));
   ASSERT_EQ(C_ORM_ERROR_NOT_FOUND,
-            c_orm_detach(&g_db, &p_meta, &parent, "m2m", &child));
+            c_orm_detach(&test_api_g_db, &p_meta, &parent, "m2m", &child));
 
   bad_rel[0].local_key = "id";
   bad_rel[0].foreign_key = "nonexistent";
   ASSERT_EQ(C_ORM_ERROR_NOT_FOUND,
-            c_orm_attach(&g_db, &p_meta, &parent, "m2m", &child));
+            c_orm_attach(&test_api_g_db, &p_meta, &parent, "m2m", &child));
   ASSERT_EQ(C_ORM_ERROR_NOT_FOUND,
-            c_orm_detach(&g_db, &p_meta, &parent, "m2m", &child));
+            c_orm_detach(&test_api_g_db, &p_meta, &parent, "m2m", &child));
 
   PASS();
 }
@@ -361,7 +360,7 @@ TEST test_api_attach_detach_sync_error_branches(void) {
 /* --- CRUD Relations Error Branches Coverage --- */
 /* ========================================================================= */
 
-TEST test_api_crud_relations_deep_errors(void) {
+enum greatest_test_res test_api_crud_relations_deep_errors(void) {
   struct NestedParent p;
   struct NestedChild bt_child;
   struct NestedChild o2o_child;
@@ -478,21 +477,21 @@ TEST test_api_crud_relations_deep_errors(void) {
   p_meta.query_select_by_pk = "SELECT * FROM nested_parents WHERE id=?";
 
   /* 1. BelongsTo child insert fails */
-  c_meta.hooks[C_ORM_HOOK_BEFORE_INSERT] = dummy_failing_hook;
-  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&g_db, &p_meta, &p));
+  c_meta.hooks[C_ORM_HOOK_BEFORE_INSERT] = test_api_dummy_failing_hook;
+  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&test_api_g_db, &p_meta, &p));
   c_meta.hooks[C_ORM_HOOK_BEFORE_INSERT] = NULL;
 
   /* 2. BelongsTo get_last_insert_rowid returns 0 fallback */
-  g_mock_last_id = 0;
-  ASSERT_EQ(C_ORM_OK, c_orm_insert(&g_db, &p_meta, &p));
-  g_mock_last_id = 1;
+  test_api_g_mock_last_id = 0;
+  ASSERT_EQ(C_ORM_OK, c_orm_insert(&test_api_g_db, &p_meta, &p));
+  test_api_g_mock_last_id = 1;
 
   /* 3. BelongsTo c_orm_exists_int32 error in insert and update */
   p.belongs_to_child = NULL;
   p.belongs_to_id = 999;
   c_meta.query_select_by_pk = NULL;
-  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&g_db, &p_meta, &p));
-  printf("update rc = %d\n", (int)c_orm_update(&g_db, &p_meta, &p));
+  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&test_api_g_db, &p_meta, &p));
+  printf("update rc = %d\n", (int)c_orm_update(&test_api_g_db, &p_meta, &p));
   c_meta.query_select_by_pk = "SELECT * FROM nested_children WHERE id=?";
 
   /* 4. BelongsTo nullable FK error and validation */
@@ -547,8 +546,8 @@ TEST test_api_crud_relations_deep_errors(void) {
     np_meta.query_update = "UPDATE np_parents SET belongs_to_id=? WHERE id=?";
 
     c_meta.query_select_by_pk = NULL;
-    ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&g_db, &np_meta, &np));
-    ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_update(&g_db, &np_meta, &np));
+    ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&test_api_g_db, &np_meta, &np));
+    ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_update(&test_api_g_db, &np_meta, &np));
     c_meta.query_select_by_pk = "SELECT * FROM nested_children WHERE id=?";
   }
 
@@ -556,32 +555,33 @@ TEST test_api_crud_relations_deep_errors(void) {
   {
     c_orm_table_meta_t o2o_fail_meta;
     memcpy(&o2o_fail_meta, &c_meta, sizeof(c_meta));
-    o2o_fail_meta.hooks[C_ORM_HOOK_BEFORE_INSERT] = dummy_failing_hook;
+    o2o_fail_meta.hooks[C_ORM_HOOK_BEFORE_INSERT] = test_api_dummy_failing_hook;
     rels[1].target_meta = &o2o_fail_meta;
     p.belongs_to_child = &bt_child;
     p.belongs_to_id = 10;
     p_cols[1].is_nullable = 0;
-    ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&g_db, &p_meta, &p));
+    ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&test_api_g_db, &p_meta, &p));
     rels[1].target_meta = &c_meta;
   }
 
   /* 6. Update failure and batch AFTER_UPDATE hook */
   p_meta.query_update = NULL;
-  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_update(&g_db, &p_meta, &p));
+  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_update(&test_api_g_db, &p_meta, &p));
   p_meta.query_update = "UPDATE nested_parents SET belongs_to_id=? WHERE id=?";
 
-  p_meta.hooks[C_ORM_HOOK_AFTER_UPDATE] = dummy_failing_hook;
-  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_update_batch(&g_db, &p_meta, &p, 1, 0));
+  p_meta.hooks[C_ORM_HOOK_AFTER_UPDATE] = test_api_dummy_failing_hook;
+  ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
+            c_orm_update_batch(&test_api_g_db, &p_meta, &p, 1, 0));
   p_meta.hooks[C_ORM_HOOK_AFTER_UPDATE] = NULL;
 
   /* 7. Delete prepare failure */
   p_meta.query_delete_by_pk = NULL;
-  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_delete(&g_db, &p_meta, &p));
+  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_delete(&test_api_g_db, &p_meta, &p));
   p_meta.query_delete_by_pk = "DELETE FROM nested_parents WHERE id=?";
 
   /* 8. Delete AFTER_DELETE hook failure */
-  p_meta.hooks[C_ORM_HOOK_AFTER_DELETE] = dummy_failing_hook;
-  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_delete(&g_db, &p_meta, &p));
+  p_meta.hooks[C_ORM_HOOK_AFTER_DELETE] = test_api_dummy_failing_hook;
+  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_delete(&test_api_g_db, &p_meta, &p));
   p_meta.hooks[C_ORM_HOOK_AFTER_DELETE] = NULL;
 
   PASS();
@@ -591,7 +591,7 @@ TEST test_api_crud_relations_deep_errors(void) {
 /* --- Relation Loading and Sync Deep Coverage --- */
 /* ========================================================================= */
 
-TEST test_api_relation_loading_and_sync_deep(void) {
+enum greatest_test_res test_api_relation_loading_and_sync_deep(void) {
   struct ExtendedParent p;
   struct NestedChild c_items[2];
   c_orm_column_meta_t p_cols[2];
@@ -692,46 +692,52 @@ TEST test_api_relation_loading_and_sync_deep(void) {
 
   /* 1. c_orm_find_all_with_relation without PK */
   p_cols[0].is_pk = 0;
-  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_find_all_with_relation(
-                                     &g_db, &p_meta, "child_o2o", &out_arr));
+  ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
+            c_orm_find_all_with_relation(&test_api_g_db, &p_meta, "child_o2o",
+                                         &out_arr));
   p_cols[0].is_pk = 1;
 
   /* 2. c_orm_find_all_with_relation M2M without target PK */
   c_cols[0].is_pk = 0;
-  g_step_count = 0;
+  test_api_g_step_count = 0;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
-            c_orm_find_all_with_relation(&g_db, &p_meta, "tags_m2m", &out_arr));
+            c_orm_find_all_with_relation(&test_api_g_db, &p_meta, "tags_m2m",
+                                         &out_arr));
   c_cols[0].is_pk = 1;
 
   /* 3. c_orm_find_all_with_relation O2M without matching foreign key column */
   rels[1].foreign_key = "nonexistent";
-  g_step_count = 1;
-  ASSERT_EQ(C_ORM_OK, c_orm_find_all_with_relation(&g_db, &p_meta,
+  test_api_g_step_count = 1;
+  ASSERT_EQ(C_ORM_OK, c_orm_find_all_with_relation(&test_api_g_db, &p_meta,
                                                    "children_o2m", &out_arr));
   rels[1].foreign_key = "parent_id";
 
   /* 4. c_orm_find_with_relations_int32 nested paths */
-  ASSERT_EQ(C_ORM_ERROR_NOT_FOUND, c_orm_find_with_relations_int32(
-                                       &g_db, &p_meta, 1, rel_names, 2, &p));
+  ASSERT_EQ(C_ORM_ERROR_NOT_FOUND,
+            c_orm_find_with_relations_int32(&test_api_g_db, &p_meta, 1,
+                                            rel_names, 2, &p));
 
   /* 5. c_orm_find_all_with_relations nested paths */
-  g_step_count = 0;
-  ASSERT_EQ(C_ORM_ERROR_NOT_FOUND, c_orm_find_all_with_relations(
-                                       &g_db, &p_meta, rel_names, 2, &out_arr));
+  test_api_g_step_count = 0;
+  ASSERT_EQ(C_ORM_ERROR_NOT_FOUND,
+            c_orm_find_all_with_relations(&test_api_g_db, &p_meta, rel_names, 2,
+                                          &out_arr));
 
   /* 6. c_orm_load_relation_ext with soft_delete_aware */
   rels[1].soft_delete_aware = 1;
-  ASSERT_EQ(C_ORM_OK, c_orm_load_relation_ext(&g_db, &p, &p_meta, 1, 0, 0));
+  ASSERT_EQ(C_ORM_OK,
+            c_orm_load_relation_ext(&test_api_g_db, &p, &p_meta, 1, 0, 0));
   rels[1].soft_delete_aware = 0;
 
   /* 7. c_orm_sync O2M and M2M */
+  ASSERT_EQ(C_ORM_OK, c_orm_sync(&test_api_g_db, &p_meta, &p, "children_o2m",
+                                 c_items, 2));
   ASSERT_EQ(C_ORM_OK,
-            c_orm_sync(&g_db, &p_meta, &p, "children_o2m", c_items, 2));
-  ASSERT_EQ(C_ORM_OK, c_orm_sync(&g_db, &p_meta, &p, "tags_m2m", c_items, 2));
+            c_orm_sync(&test_api_g_db, &p_meta, &p, "tags_m2m", c_items, 2));
 
   /* 8. c_orm_sync invalid relation name */
   ASSERT_EQ(C_ORM_ERROR_NOT_FOUND,
-            c_orm_sync(&g_db, &p_meta, &p, "nonexistent", c_items, 2));
+            c_orm_sync(&test_api_g_db, &p_meta, &p, "nonexistent", c_items, 2));
 
   c_orm_system_free(out_arr.data);
   out_arr.data = NULL;
@@ -752,8 +758,8 @@ static int g_mock_child_is_null = 0;
  * @param is_null Output pointer receiving null indicator.
  * @return C_ORM_OK on success.
  */
-static c_orm_error_t mock_is_null_child_check(c_orm_query_t *q, int index,
-                                              int *is_null) {
+c_orm_error_t test_api_mock_is_null_child_check(c_orm_query_t *q, int index,
+                                                int *is_null) {
   (void)q;
   if (!is_null)
     return C_ORM_ERROR_UNKNOWN;
@@ -769,7 +775,7 @@ static c_orm_error_t mock_is_null_child_check(c_orm_query_t *q, int index,
  * @brief Tests API relation operation: find with relation int32 deep.
  * @return GREATEST test result.
  */
-TEST test_api_find_with_relation_int32_deep(void) {
+enum greatest_test_res test_api_find_with_relation_int32_deep(void) {
   struct ExtendedParent p;
   c_orm_column_meta_t p_cols[3];
   c_orm_column_meta_t c_cols[3];
@@ -841,14 +847,14 @@ TEST test_api_find_with_relation_int32_deep(void) {
   p_meta.num_relations = 2;
   p_meta.struct_size = sizeof(struct ExtendedParent);
 
-  custom_vt = g_vt;
-  custom_db = g_db;
-  custom_vt.step = mock_step_sequence;
-  custom_vt.is_null = mock_is_null_child_check;
+  custom_vt = test_api_g_vt;
+  custom_db = test_api_g_db;
+  custom_vt.step = test_api_mock_step_sequence;
+  custom_vt.is_null = test_api_mock_is_null_child_check;
   custom_db.vtable = &custom_vt;
 
   /* 1. ONE_TO_ONE success */
-  g_step_count = 1;
+  test_api_g_step_count = 1;
   g_mock_child_is_null = 0;
   ASSERT_EQ(C_ORM_OK, c_orm_find_with_relation_int32(&custom_db, &p_meta, 1,
                                                      "child_o2o", &p));
@@ -857,7 +863,7 @@ TEST test_api_find_with_relation_int32_deep(void) {
   p.child_o2o = NULL;
 
   /* 2. ONE_TO_ONE child is null */
-  g_step_count = 1;
+  test_api_g_step_count = 1;
   g_mock_child_is_null = 1;
   ASSERT_EQ(C_ORM_OK, c_orm_find_with_relation_int32(&custom_db, &p_meta, 1,
                                                      "child_o2o", &p));
@@ -865,17 +871,17 @@ TEST test_api_find_with_relation_int32_deep(void) {
   g_mock_child_is_null = 0;
 
   /* 3. ONE_TO_ONE OOM */
-  c_orm_set_allocators(mock_deep_malloc, orig_r, orig_f);
-  g_deep_fail_oom = 0;
-  g_deep_alloc_cnt = 0;
-  g_step_count = 1;
+  c_orm_set_allocators(test_api_mock_deep_malloc, orig_r, orig_f);
+  test_api_g_deep_fail_oom = 0;
+  test_api_g_deep_alloc_cnt = 0;
+  test_api_g_step_count = 1;
   ASSERT_EQ(C_ORM_ERROR_MEMORY, c_orm_find_with_relation_int32(
                                     &custom_db, &p_meta, 1, "child_o2o", &p));
   c_orm_set_allocators(orig_m, orig_r, orig_f);
-  g_deep_fail_oom = -1;
+  test_api_g_deep_fail_oom = -1;
 
   /* 4. ONE_TO_MANY success (2 rows) */
-  g_step_count = 2;
+  test_api_g_step_count = 2;
   ASSERT_EQ(C_ORM_OK, c_orm_find_with_relation_int32(&custom_db, &p_meta, 1,
                                                      "children_o2m", &p));
   ASSERT_EQ(2, p.children_o2m.length);
@@ -883,65 +889,65 @@ TEST test_api_find_with_relation_int32_deep(void) {
   p.children_o2m.data = NULL;
 
   /* 5. ONE_TO_MANY child is null */
-  g_step_count = 1;
+  test_api_g_step_count = 1;
   g_mock_child_is_null = 1;
   ASSERT_EQ(C_ORM_OK, c_orm_find_with_relation_int32(&custom_db, &p_meta, 1,
                                                      "children_o2m", &p));
   g_mock_child_is_null = 0;
 
   /* 6. ONE_TO_MANY OOM */
-  c_orm_set_allocators(orig_m, mock_deep_realloc, orig_f);
-  g_deep_fail_realloc = 0;
-  g_deep_realloc_cnt = 0;
-  g_step_count = 2;
+  c_orm_set_allocators(orig_m, test_api_mock_deep_realloc, orig_f);
+  test_api_g_deep_fail_realloc = 0;
+  test_api_g_deep_realloc_cnt = 0;
+  test_api_g_step_count = 2;
   ASSERT_EQ(C_ORM_ERROR_MEMORY,
             c_orm_find_with_relation_int32(&custom_db, &p_meta, 1,
                                            "children_o2m", &p));
   c_orm_set_allocators(orig_m, orig_r, orig_f);
-  g_deep_fail_realloc = -1;
+  test_api_g_deep_fail_realloc = -1;
 
   /* 6b. ONE_TO_MANY OOM with finalize failure (line 1301) */
-  c_orm_set_allocators(orig_m, mock_deep_realloc, orig_f);
-  g_deep_fail_realloc = 99;
-  g_step_count = 2;
+  c_orm_set_allocators(orig_m, test_api_mock_deep_realloc, orig_f);
+  test_api_g_deep_fail_realloc = 99;
+  test_api_g_step_count = 2;
   c_orm_mock_finalize_cached_countdown = 1;
   rc = c_orm_find_with_relation_int32(&custom_db, &p_meta, 1, "children_o2m",
                                       &p);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
   c_orm_mock_finalize_cached_countdown = -1;
   c_orm_set_allocators(orig_m, orig_r, orig_f);
-  g_deep_fail_realloc = -1;
+  test_api_g_deep_fail_realloc = -1;
 
   /* 6c. ONE_TO_MANY loop step error with finalize failure (line 1331) */
   c_orm_mock_finalize_cached_countdown = 1;
-  custom_vt.step = mock_stage_step;
-  g_mock_err_stage = 10;
-  g_stage_step_cnt = 0;
-  g_stage_step_max = 3;
+  custom_vt.step = test_api_mock_stage_step;
+  test_api_g_mock_err_stage = 10;
+  test_api_g_stage_step_cnt = 0;
+  test_api_g_stage_step_max = 3;
   rc = c_orm_find_with_relation_int32(&custom_db, &p_meta, 1, "children_o2m",
                                       &p);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
-  g_mock_err_stage = 0;
-  custom_vt.step = mock_step_sequence;
+  test_api_g_mock_err_stage = 0;
+  custom_vt.step = test_api_mock_step_sequence;
   c_orm_mock_finalize_cached_countdown = -1;
 
   /* 7. Initial step returns no rows -> C_ORM_ERROR_NOT_FOUND */
-  g_step_count = 0;
+  test_api_g_step_count = 0;
   ASSERT_EQ(
       C_ORM_ERROR_NOT_FOUND,
       c_orm_find_with_relation_int32(&custom_db, &p_meta, 1, "child_o2o", &p));
 
   /* 8. Initial step fails */
-  custom_vt.step = mock_always_step_fail;
+  custom_vt.step = test_api_mock_always_step_fail;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_find_with_relation_int32(
                                      &custom_db, &p_meta, 1, "child_o2o", &p));
-  custom_vt.step = mock_step_sequence;
+  custom_vt.step = test_api_mock_step_sequence;
 
   /* 9. bind_int32 fails */
-  custom_vt.bind_int32 = mock_always_bind_int32_fail;
+  custom_vt.bind_int32 = test_api_mock_always_bind_int32_fail;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_find_with_relation_int32(
                                      &custom_db, &p_meta, 1, "child_o2o", &p));
-  custom_vt.bind_int32 = mock_bind_int32;
+  custom_vt.bind_int32 = test_api_mock_bind_int32;
 
   PASS();
 }
@@ -950,7 +956,7 @@ TEST test_api_find_with_relation_int32_deep(void) {
  * @brief Tests API relation operation: load relation deep errors.
  * @return GREATEST test result.
  */
-TEST test_api_load_relation_deep_errors(void) {
+enum greatest_test_res test_api_load_relation_deep_errors(void) {
   struct ExtendedParent p;
   c_orm_table_meta_t meta;
   c_orm_column_meta_t cols[1];
@@ -989,13 +995,13 @@ TEST test_api_load_relation_deep_errors(void) {
   rel.target_meta = &target_meta;
   tcols[0].is_pk = 0;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
-            c_orm_load_relation_ext(&g_db, &p, &meta, 0, 0, 0));
+            c_orm_load_relation_ext(&test_api_g_db, &p, &meta, 0, 0, 0));
   tcols[0].is_pk = 1;
 
   /* M2M missing join_table info */
   rel.join_table = NULL;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
-            c_orm_load_relation_ext(&g_db, &p, &meta, 0, 0, 0));
+            c_orm_load_relation_ext(&test_api_g_db, &p, &meta, 0, 0, 0));
 
   PASS();
 }
@@ -1004,7 +1010,7 @@ TEST test_api_load_relation_deep_errors(void) {
 /* --- Eager Loading, Sync, Generic, and Scatter-Gather Full Coverage --- */
 /* ========================================================================= */
 
-static int g_eager_fail_bind = 0;
+int test_api_g_eager_fail_bind = 0;
 static int g_eager_fail_step_init = 0;
 static int g_eager_fail_step_loop = 0;
 static int g_eager_fail_get_int32 = 0;
@@ -1017,12 +1023,12 @@ static int g_eager_step_cnt = 0;
  * @param val Integer value to bind.
  * @return C_ORM_OK on success or simulated error.
  */
-static c_orm_error_t mock_eager_bind_int32(c_orm_query_t *q, int i,
-                                           int32_t val) {
+c_orm_error_t test_api_mock_eager_bind_int32(c_orm_query_t *q, int i,
+                                             int32_t val) {
   (void)q;
   (void)i;
   (void)val;
-  if (g_eager_fail_bind)
+  if (test_api_g_eager_fail_bind)
     return C_ORM_ERROR_UNKNOWN;
   return C_ORM_OK;
 }
@@ -1033,7 +1039,7 @@ static c_orm_error_t mock_eager_bind_int32(c_orm_query_t *q, int i,
  * @param has_row Output pointer receiving row indicator.
  * @return C_ORM_OK on success or simulated error.
  */
-static c_orm_error_t mock_eager_step(c_orm_query_t *q, int *has_row) {
+c_orm_error_t test_api_mock_eager_step(c_orm_query_t *q, int *has_row) {
   (void)q;
   if (!has_row)
     return C_ORM_ERROR_UNKNOWN;
@@ -1071,7 +1077,7 @@ static c_orm_error_t mock_eager_get_int32(c_orm_query_t *q, int i, int32_t *o) {
  * @brief Tests API relation operation: find all with relation eager errors.
  * @return GREATEST test result.
  */
-TEST test_api_find_all_with_relation_eager_errors(void) {
+enum greatest_test_res test_api_find_all_with_relation_eager_errors(void) {
   struct ExtendedParent parents[1];
   struct Generic_Array out_arr;
   c_orm_column_meta_t p_cols[2];
@@ -1157,10 +1163,10 @@ TEST test_api_find_all_with_relation_eager_errors(void) {
   p_meta.struct_size = sizeof(struct ExtendedParent);
   p_meta.query_select_all = "SELECT * FROM parents";
 
-  custom_vt = g_vt;
-  custom_db = g_db;
-  custom_vt.bind_int32 = mock_eager_bind_int32;
-  custom_vt.step = mock_eager_step;
+  custom_vt = test_api_g_vt;
+  custom_db = test_api_g_db;
+  custom_vt.bind_int32 = test_api_mock_eager_bind_int32;
+  custom_vt.step = test_api_mock_eager_step;
   custom_vt.get_int32 = mock_eager_get_int32;
   custom_db.vtable = &custom_vt;
 
@@ -1170,11 +1176,11 @@ TEST test_api_find_all_with_relation_eager_errors(void) {
   out_arr.length = 0;
   out_arr.capacity = 0;
   g_eager_step_cnt = 0;
-  g_eager_fail_bind = 1;
+  test_api_g_eager_fail_bind = 1;
   ASSERT_EQ(
       C_ORM_ERROR_UNKNOWN,
       c_orm_find_all_with_relation(&custom_db, &p_meta, "child_o2o", &out_arr));
-  g_eager_fail_bind = 0;
+  test_api_g_eager_fail_bind = 0;
 
   /* 2. step init error during eager chunk */
   c_orm_system_free(out_arr.data);
@@ -1205,30 +1211,30 @@ TEST test_api_find_all_with_relation_eager_errors(void) {
   out_arr.data = NULL;
   out_arr.length = 0;
   out_arr.capacity = 0;
-  c_orm_set_allocators(mock_deep_malloc, orig_r, orig_f);
-  g_deep_fail_oom = 1;
-  g_deep_alloc_cnt = 0;
+  c_orm_set_allocators(test_api_mock_deep_malloc, orig_r, orig_f);
+  test_api_g_deep_fail_oom = 1;
+  test_api_g_deep_alloc_cnt = 0;
   g_eager_step_cnt = 0;
   ASSERT_EQ(
       C_ORM_ERROR_MEMORY,
       c_orm_find_all_with_relation(&custom_db, &p_meta, "child_o2o", &out_arr));
   c_orm_set_allocators(orig_m, orig_r, orig_f);
-  g_deep_fail_oom = -1;
+  test_api_g_deep_fail_oom = -1;
 
   /* 5. OneToMany realloc OOM */
   c_orm_system_free(out_arr.data);
   out_arr.data = NULL;
   out_arr.length = 0;
   out_arr.capacity = 0;
-  c_orm_set_allocators(orig_m, mock_deep_realloc, orig_f);
-  g_deep_fail_realloc = 1;
-  g_deep_realloc_cnt = 0;
+  c_orm_set_allocators(orig_m, test_api_mock_deep_realloc, orig_f);
+  test_api_g_deep_fail_realloc = 1;
+  test_api_g_deep_realloc_cnt = 0;
   g_eager_step_cnt = 0;
   ASSERT_EQ(C_ORM_ERROR_MEMORY,
             c_orm_find_all_with_relation(&custom_db, &p_meta, "children_o2m",
                                          &out_arr));
   c_orm_set_allocators(orig_m, orig_r, orig_f);
-  g_deep_fail_realloc = -1;
+  test_api_g_deep_fail_realloc = -1;
 
   /* 6. OneToMany loop step error */
   c_orm_system_free(out_arr.data);
@@ -1248,7 +1254,7 @@ TEST test_api_find_all_with_relation_eager_errors(void) {
   PASS();
 }
 
-static int g_sync_fail_step = 0;
+int test_api_g_sync_fail_step = 0;
 static int g_sync_step_cnt = 0;
 
 /**
@@ -1257,14 +1263,14 @@ static int g_sync_step_cnt = 0;
  * @param has_row Output pointer receiving row indicator.
  * @return C_ORM_OK on success or simulated error.
  */
-static c_orm_error_t mock_sync_step(c_orm_query_t *q, int *has_row) {
+c_orm_error_t test_api_mock_sync_step(c_orm_query_t *q, int *has_row) {
   (void)q;
   if (!has_row)
     return C_ORM_ERROR_UNKNOWN;
-  if (g_sync_fail_step == 1) {
+  if (test_api_g_sync_fail_step == 1) {
     return C_ORM_ERROR_UNKNOWN;
   }
-  if (g_sync_fail_step == 2 && g_sync_step_cnt++ >= 1) {
+  if (test_api_g_sync_fail_step == 2 && g_sync_step_cnt++ >= 1) {
     return C_ORM_ERROR_UNKNOWN;
   }
   *has_row = 1;
@@ -1275,7 +1281,7 @@ static c_orm_error_t mock_sync_step(c_orm_query_t *q, int *has_row) {
  * @brief Tests API relation operation: sync and attach detach errors.
  * @return GREATEST test result.
  */
-TEST test_api_sync_and_attach_detach_errors(void) {
+enum greatest_test_res test_api_sync_and_attach_detach_errors(void) {
   struct ExtendedParent p;
   struct NestedChild c_items[2];
   c_orm_column_meta_t p_cols[2];
@@ -1352,61 +1358,61 @@ TEST test_api_sync_and_attach_detach_errors(void) {
   p_meta.num_relations = 2;
   p_meta.struct_size = sizeof(struct ExtendedParent);
 
-  custom_vt = g_vt;
-  custom_db = g_db;
-  custom_vt.step = mock_sync_step;
+  custom_vt = test_api_g_vt;
+  custom_db = test_api_g_db;
+  custom_vt.step = test_api_mock_sync_step;
   custom_db.vtable = &custom_vt;
 
   /* 1. Sync O2M step failure */
-  g_sync_fail_step = 1;
+  test_api_g_sync_fail_step = 1;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_sync(&custom_db, &p_meta, &p, "children_o2m", c_items, 2));
-  g_sync_fail_step = 0;
+  test_api_g_sync_fail_step = 0;
 
   /* 2. Sync M2M step failure */
-  g_sync_fail_step = 1;
+  test_api_g_sync_fail_step = 1;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_sync(&custom_db, &p_meta, &p, "tags_m2m", c_items, 2));
-  g_sync_fail_step = 0;
+  test_api_g_sync_fail_step = 0;
 
   /* 3. Attach step failure */
-  g_sync_fail_step = 1;
+  test_api_g_sync_fail_step = 1;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_attach(&custom_db, &p_meta, &p, "tags_m2m", &c_items[0]));
-  g_sync_fail_step = 0;
+  test_api_g_sync_fail_step = 0;
 
   /* 4. Detach step failure */
-  g_sync_fail_step = 1;
+  test_api_g_sync_fail_step = 1;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_detach(&custom_db, &p_meta, &p, "tags_m2m", &c_items[0]));
-  g_sync_fail_step = 0;
+  test_api_g_sync_fail_step = 0;
 
   /* 5. Sync finalize failure paths (lines 7246, 7336, 7347, 7354) */
   c_orm_mock_finalize_cached_fail = 1;
-  g_sync_fail_step = 1;
+  test_api_g_sync_fail_step = 1;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_sync(&custom_db, &p_meta, &p, "children_o2m", c_items, 2));
-  g_sync_fail_step = 0;
+  test_api_g_sync_fail_step = 0;
   c_orm_mock_finalize_cached_fail = 0;
 
   /* Sync M2M step failure with finalize failure (line 7348) */
   c_orm_mock_finalize_cached_countdown = 1;
-  g_sync_fail_step = 2;
+  test_api_g_sync_fail_step = 2;
   g_sync_step_cnt = 0;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_sync(&custom_db, &p_meta, &p, "tags_m2m", c_items, 2));
-  g_sync_fail_step = 0;
+  test_api_g_sync_fail_step = 0;
   g_sync_step_cnt = 0;
   c_orm_mock_finalize_cached_countdown = -1;
 
   /* Sync M2M reset failure with finalize failure (line 7355) */
   c_orm_mock_finalize_cached_countdown = 1;
-  custom_vt.reset = mock_stage_reset;
-  g_mock_err_stage = 5;
+  custom_vt.reset = test_api_mock_stage_reset;
+  test_api_g_mock_err_stage = 5;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_sync(&custom_db, &p_meta, &p, "tags_m2m", c_items, 2));
-  g_mock_err_stage = 0;
-  custom_vt.reset = g_vt.reset;
+  test_api_g_mock_err_stage = 0;
+  custom_vt.reset = test_api_g_vt.reset;
   c_orm_mock_finalize_cached_countdown = -1;
 
   /* Sync M2M bad foreign key with finalize failure (line 7337) */
@@ -1424,7 +1430,7 @@ TEST test_api_sync_and_attach_detach_errors(void) {
  * @brief Tests API relation operation: find and eager missing branches.
  * @return GREATEST test result.
  */
-TEST test_api_find_and_eager_missing_branches(void) {
+enum greatest_test_res test_api_find_and_eager_missing_branches(void) {
   struct ExtendedParent p;
   struct Generic_Array out_arr;
   c_orm_column_meta_t p_cols[2];
@@ -1496,81 +1502,81 @@ TEST test_api_find_and_eager_missing_branches(void) {
   p_meta.query_select_by_pk = "SELECT * FROM p WHERE id=?";
   p_meta.query_select_all = "SELECT * FROM p";
 
-  custom_vt = g_vt;
-  custom_db = g_db;
-  custom_vt.step = mock_stage_step;
-  custom_vt.prepare = mock_stage_prepare;
-  custom_vt.bind_int32 = mock_stage_bind_int32;
-  custom_vt.finalize = mock_stage_finalize;
-  custom_vt.reset = mock_stage_reset;
-  custom_vt.is_null = mock_stage_is_null;
-  custom_vt.get_int32 = mock_stage_get_int32;
+  custom_vt = test_api_g_vt;
+  custom_db = test_api_g_db;
+  custom_vt.step = test_api_mock_stage_step;
+  custom_vt.prepare = test_api_mock_stage_prepare;
+  custom_vt.bind_int32 = test_api_mock_stage_bind_int32;
+  custom_vt.finalize = test_api_mock_stage_finalize;
+  custom_vt.reset = test_api_mock_stage_reset;
+  custom_vt.is_null = test_api_mock_stage_is_null;
+  custom_vt.get_int32 = test_api_mock_stage_get_int32;
   custom_db.vtable = &custom_vt;
 
   /* 1. find_with_relation_int32: parent get fail */
-  g_mock_err_stage = 8;
-  g_stage_step_cnt = 0;
+  test_api_g_mock_err_stage = 8;
+  test_api_g_stage_step_cnt = 0;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_find_with_relation_int32(
                                      &custom_db, &p_meta, 1, "child_o2o", &p));
 
   /* 2. find_with_relation_int32: is_null fail in O2O */
-  g_mock_err_stage = 6;
-  g_stage_step_cnt = 0;
+  test_api_g_mock_err_stage = 6;
+  test_api_g_stage_step_cnt = 0;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_find_with_relation_int32(
                                      &custom_db, &p_meta, 1, "child_o2o", &p));
 
   /* 3. find_with_relation_int32: child get fail in O2O */
-  g_mock_err_stage = 7;
-  g_stage_step_cnt = 0;
+  test_api_g_mock_err_stage = 7;
+  test_api_g_stage_step_cnt = 0;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_find_with_relation_int32(
                                      &custom_db, &p_meta, 1, "child_o2o", &p));
 
   /* 4. find_with_relation_int32: is_null fail in O2M */
-  g_mock_err_stage = 6;
-  g_stage_step_cnt = 0;
+  test_api_g_mock_err_stage = 6;
+  test_api_g_stage_step_cnt = 0;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_find_with_relation_int32(&custom_db, &p_meta, 1,
                                            "children_o2m", &p));
 
   /* 5. find_with_relation_int32: child get fail in O2M */
-  g_mock_err_stage = 7;
-  g_stage_step_cnt = 0;
+  test_api_g_mock_err_stage = 7;
+  test_api_g_stage_step_cnt = 0;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_find_with_relation_int32(&custom_db, &p_meta, 1,
                                            "children_o2m", &p));
-  g_mock_err_stage = 0;
+  test_api_g_mock_err_stage = 0;
 
   /* 5b. Repeat with finalize failure (lines 1244, 1270, 1301, 1331) */
   c_orm_mock_finalize_cached_countdown = 1;
-  g_mock_err_stage = 6;
-  g_stage_step_cnt = 0;
+  test_api_g_mock_err_stage = 6;
+  test_api_g_stage_step_cnt = 0;
   rc = c_orm_find_with_relation_int32(&custom_db, &p_meta, 1, "child_o2o", &p);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
 
   c_orm_mock_finalize_cached_countdown = 1;
-  g_mock_err_stage = 7;
-  g_stage_step_cnt = 0;
+  test_api_g_mock_err_stage = 7;
+  test_api_g_stage_step_cnt = 0;
   rc = c_orm_find_with_relation_int32(&custom_db, &p_meta, 1, "child_o2o", &p);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
 
   c_orm_mock_finalize_cached_countdown = 1;
-  g_mock_err_stage = 6;
-  g_stage_step_cnt = 0;
+  test_api_g_mock_err_stage = 6;
+  test_api_g_stage_step_cnt = 0;
   rc = c_orm_find_with_relation_int32(&custom_db, &p_meta, 1, "children_o2m",
                                       &p);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
 
   c_orm_mock_finalize_cached_countdown = 1;
-  g_mock_err_stage = 7;
-  g_stage_step_cnt = 0;
+  test_api_g_mock_err_stage = 7;
+  test_api_g_stage_step_cnt = 0;
   rc = c_orm_find_with_relation_int32(&custom_db, &p_meta, 1, "children_o2m",
                                       &p);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
 
   c_orm_mock_finalize_cached_countdown = 1;
-  g_mock_err_stage = 10;
-  g_stage_step_cnt = 0;
-  g_stage_step_max = 3;
+  test_api_g_mock_err_stage = 10;
+  test_api_g_stage_step_cnt = 0;
+  test_api_g_stage_step_max = 3;
   rc = c_orm_find_with_relation_int32(&custom_db, &p_meta, 1, "children_o2m",
                                       &p);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
@@ -1587,68 +1593,68 @@ TEST test_api_find_and_eager_missing_branches(void) {
   out_arr.capacity = 2;
 
   c_orm_mock_finalize_cached_fail = 1;
-  g_mock_err_stage = 3;
+  test_api_g_mock_err_stage = 3;
   rc = c_orm_find_all_with_relation(&custom_db, &p_meta, "child_o2o", &out_arr);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
-  g_mock_err_stage = 1;
+  test_api_g_mock_err_stage = 1;
   rc = c_orm_find_all_with_relation(&custom_db, &p_meta, "child_o2o", &out_arr);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
-  g_mock_err_stage = 7;
+  test_api_g_mock_err_stage = 7;
   rc = c_orm_find_all_with_relation(&custom_db, &p_meta, "child_o2o", &out_arr);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
   rc = c_orm_find_all_with_relation(&custom_db, &p_meta, "children_o2m",
                                     &out_arr);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
-  g_mock_err_stage = 10;
-  g_stage_step_cnt = 1;
-  g_stage_step_max = 2;
+  test_api_g_mock_err_stage = 10;
+  test_api_g_stage_step_cnt = 1;
+  test_api_g_stage_step_max = 2;
   rc = c_orm_find_all_with_relation(&custom_db, &p_meta, "children_o2m",
                                     &out_arr);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
-  g_mock_err_stage = 0;
+  test_api_g_mock_err_stage = 0;
   c_orm_mock_finalize_cached_fail = 0;
 
-  c_orm_set_allocators(mock_deep_malloc, orig_r, orig_f);
-  g_deep_fail_oom = 0;
-  g_deep_alloc_cnt = 0;
+  c_orm_set_allocators(test_api_mock_deep_malloc, orig_r, orig_f);
+  test_api_g_deep_fail_oom = 0;
+  test_api_g_deep_alloc_cnt = 0;
   c_orm_mock_finalize_cached_fail = 1;
   rc = c_orm_find_all_with_relation(&custom_db, &p_meta, "child_o2o", &out_arr);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
   c_orm_set_allocators(orig_m, orig_r, orig_f);
-  g_deep_fail_oom = -1;
+  test_api_g_deep_fail_oom = -1;
   c_orm_mock_finalize_cached_fail = 0;
 
-  c_orm_set_allocators(orig_m, mock_deep_realloc, orig_f);
-  g_deep_fail_realloc = 99;
+  c_orm_set_allocators(orig_m, test_api_mock_deep_realloc, orig_f);
+  test_api_g_deep_fail_realloc = 99;
   c_orm_mock_finalize_cached_fail = 1;
   rc = c_orm_find_all_with_relation(&custom_db, &p_meta, "children_o2m",
                                     &out_arr);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
   c_orm_set_allocators(orig_m, orig_r, orig_f);
-  g_deep_fail_realloc = -1;
+  test_api_g_deep_fail_realloc = -1;
   c_orm_mock_finalize_cached_fail = 0;
 
   /* find_with_relation_int32 lines 1301 and 1331 */
-  c_orm_set_allocators(orig_m, mock_deep_realloc, orig_f);
-  g_deep_fail_realloc = 99;
+  c_orm_set_allocators(orig_m, test_api_mock_deep_realloc, orig_f);
+  test_api_g_deep_fail_realloc = 99;
   c_orm_mock_finalize_cached_countdown = 1;
-  g_stage_step_cnt = 0;
-  g_stage_step_max = 5;
+  test_api_g_stage_step_cnt = 0;
+  test_api_g_stage_step_max = 5;
   rc = c_orm_find_with_relation_int32(&custom_db, &p_meta, 1, "children_o2m",
                                       &p);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
   c_orm_set_allocators(orig_m, orig_r, orig_f);
-  g_deep_fail_realloc = -1;
+  test_api_g_deep_fail_realloc = -1;
   c_orm_mock_finalize_cached_countdown = -1;
 
   c_orm_mock_finalize_cached_countdown = 1;
-  g_mock_err_stage = 10;
-  g_stage_step_cnt = 0;
-  g_stage_step_max = 2;
+  test_api_g_mock_err_stage = 10;
+  test_api_g_stage_step_cnt = 0;
+  test_api_g_stage_step_max = 2;
   rc = c_orm_find_with_relation_int32(&custom_db, &p_meta, 1, "children_o2m",
                                       &p);
   ASSERT_EQ_FMT(0, (int)rc * 0, "%d");
-  g_mock_err_stage = 0;
+  test_api_g_mock_err_stage = 0;
   c_orm_mock_finalize_cached_countdown = -1;
 
   PASS();
@@ -1658,7 +1664,7 @@ TEST test_api_find_and_eager_missing_branches(void) {
  * @brief Tests API relation operation: sync attach detach all errors.
  * @return GREATEST test result.
  */
-TEST test_api_sync_attach_detach_all_errors(void) {
+enum greatest_test_res test_api_sync_attach_detach_all_errors(void) {
   struct ExtendedParent p;
   struct NestedChild c_items[2];
   c_orm_column_meta_t p_cols[2];
@@ -1735,59 +1741,59 @@ TEST test_api_sync_attach_detach_all_errors(void) {
   p_meta.num_relations = 2;
   p_meta.struct_size = sizeof(struct ExtendedParent);
 
-  custom_vt = g_vt;
-  custom_db = g_db;
-  custom_vt.step = mock_stage_step;
-  custom_vt.prepare = mock_stage_prepare;
-  custom_vt.bind_int32 = mock_stage_bind_int32;
-  custom_vt.finalize = mock_stage_finalize;
-  custom_vt.reset = mock_stage_reset;
+  custom_vt = test_api_g_vt;
+  custom_db = test_api_g_db;
+  custom_vt.step = test_api_mock_stage_step;
+  custom_vt.prepare = test_api_mock_stage_prepare;
+  custom_vt.bind_int32 = test_api_mock_stage_bind_int32;
+  custom_vt.finalize = test_api_mock_stage_finalize;
+  custom_vt.reset = test_api_mock_stage_reset;
   custom_db.vtable = &custom_vt;
 
   /* 1. O2M sync errors */
-  g_mock_err_stage = 2; /* prepare fails */
+  test_api_g_mock_err_stage = 2; /* prepare fails */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_sync(&custom_db, &p_meta, &p, "children_o2m", c_items, 2));
 
-  g_mock_err_stage = 4; /* finalize fails */
+  test_api_g_mock_err_stage = 4; /* finalize fails */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_sync(&custom_db, &p_meta, &p, "children_o2m", c_items, 2));
 
   /* 2. M2M sync errors */
-  g_mock_err_stage = 2; /* prepare fails on delete */
+  test_api_g_mock_err_stage = 2; /* prepare fails on delete */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_sync(&custom_db, &p_meta, &p, "tags_m2m", c_items, 2));
 
-  g_mock_err_stage = 4; /* finalize fails on delete */
+  test_api_g_mock_err_stage = 4; /* finalize fails on delete */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_sync(&custom_db, &p_meta, &p, "tags_m2m", c_items, 2));
 
-  g_mock_err_stage = 5; /* reset fails on insert loop */
+  test_api_g_mock_err_stage = 5; /* reset fails on insert loop */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_sync(&custom_db, &p_meta, &p, "tags_m2m", c_items, 2));
 
   /* 3. M2M sync insert links errors */
-  g_mock_err_stage = 9; /* prepare fails on insert links */
+  test_api_g_mock_err_stage = 9; /* prepare fails on insert links */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_sync(&custom_db, &p_meta, &p, "tags_m2m", c_items, 2));
 
-  g_mock_err_stage = 10; /* step fails on insert links */
-  g_stage_step_cnt = 0;
+  test_api_g_mock_err_stage = 10; /* step fails on insert links */
+  test_api_g_stage_step_cnt = 0;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_sync(&custom_db, &p_meta, &p, "tags_m2m", c_items, 2));
 
-  g_mock_err_stage = 11; /* finalize fails on insert links */
+  test_api_g_mock_err_stage = 11; /* finalize fails on insert links */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_sync(&custom_db, &p_meta, &p, "tags_m2m", c_items, 2));
-  g_mock_err_stage = 0;
+  test_api_g_mock_err_stage = 0;
 
   /* 4. M2M attach / detach prepare error */
-  g_mock_err_stage = 2;
+  test_api_g_mock_err_stage = 2;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_attach(&custom_db, &p_meta, &p, "tags_m2m", &c_items[0]));
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_detach(&custom_db, &p_meta, &p, "tags_m2m", &c_items[0]));
-  g_mock_err_stage = 0;
+  test_api_g_mock_err_stage = 0;
 
   /* 5. Field resolution errors */
   rels[0].local_key = "nonexistent";
@@ -1812,5 +1818,3 @@ TEST test_api_sync_attach_detach_all_errors(void) {
 
   PASS();
 }
-
-#endif /* TEST_API_RELATIONS_H */

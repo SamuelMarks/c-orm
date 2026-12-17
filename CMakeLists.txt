@@ -763,23 +763,39 @@ add_library(c-orm ${_c_orm_lib_type}
     src/c_orm_ebcdic.c
     src/c_orm_odbc_loader.c
     src/c_orm_odbc.c
+    src/c_orm_odbc_stmt.c
+    src/c_orm_odbc_catalog.c
     src/c_orm_db2.c
     src/c_orm_copybook.c
+    src/c_orm_copybook_lex.c
     src/c_orm_copybook_wire.c
+    src/c_orm_copybook_wire_unpack.c
     src/c_orm_copybook_codegen.c
+    src/c_orm_copybook_codegen_reverse.c
     src/c_orm_string_builder.c
     src/c_orm_query_builder.c
     src/c_orm_arena.c
     src/c_orm_query_fluent.c
+    src/c_orm_query_fluent_clauses.c
     src/c_orm_query_sql.c
     src/c_orm_api.c
+    src/c_orm_api_hydrate.c
+    src/c_orm_api_find.c
+    src/c_orm_api_eager.c
+    src/c_orm_api_crud.c
+    src/c_orm_api_update_ext.c
+    src/c_orm_api_batch.c
+    src/c_orm_api_relations.c
+    src/c_orm_api_reflection.c
     src/c_orm_cache.c
     src/c_orm_pool.c
     src/c_orm_sqlite.c
     src/c_orm_postgres.c
     src/c_orm_mysql.c
     src/c_orm_oauth2.c
+    src/c_orm_oauth2_crypto.c
     src/c_orm_memory.c
+    src/c_orm_memory_stmt.c
     src/c_orm_codegen.c
     src/c_orm_uuid.c
     src/c_orm_migrations.c
@@ -793,9 +809,11 @@ add_library(c-orm ${_c_orm_lib_type}
     src/query_projection.c
     src/c_orm_c_to_sql.c
     src/c_orm_sql.c
+    src/c_orm_sql_lexer.c
     src/c_orm_sql_to_c.c
 )
 c_orm_configure_library(c-orm)
+target_include_directories(c-orm PRIVATE "${PROJECT_SOURCE_DIR}/src")
 
 if(DEFINED cdd_c_SOURCE_DIR AND NOT "${cdd_c_SOURCE_DIR}" STREQUAL "")
     target_include_directories(c-orm SYSTEM PUBLIC

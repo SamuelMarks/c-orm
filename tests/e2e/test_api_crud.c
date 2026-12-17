@@ -1,34 +1,12 @@
 /**
- * @file test_api_crud.h
- * @brief CRUD operations, primary key, and batch operation tests for C ORM API.
+ * @file test_api_crud.c
+ * @brief String/int64 primary-key CRUD, batch operations, and streaming
+ * iterator tests.
  */
 
-#ifndef TEST_API_CRUD_H
-#define TEST_API_CRUD_H
-
-#ifdef __cplusplus
-extern "C" {
-#endif /* __cplusplus */
-
 /* clang-format off */
-#include "test_api_helpers.h"
+#include "test_api_common.h"
 /* clang-format on */
-
-/** @brief Object representation with string primary key. */
-struct StringPkObj {
-  /** @brief Primary key string identifier. */
-  char *id;
-  /** @brief Name field value. */
-  char *name;
-};
-
-/** @brief Object representation with int64 primary key. */
-struct Int64PkObj {
-  /** @brief Primary key 64-bit integer identifier. */
-  int64_t id;
-  /** @brief Name field value. */
-  char *name;
-};
 
 /** @brief Model object representing a record with multiple columns for batch
  * updates. */
@@ -42,16 +20,10 @@ struct MultiColObj {
 };
 
 /**
- * @brief Forward declaration for test_api_crud_string_and_int64_pks.
- * @return GREATEST test result.
- */
-static enum greatest_test_res test_api_crud_string_and_int64_pks(void);
-
-/**
  * @brief Tests CRUD operations with string and int64 primary keys and cascades.
  * @return GREATEST test result.
  */
-TEST test_api_crud_string_and_int64_pks(void) {
+enum greatest_test_res test_api_crud_string_and_int64_pks(void) {
   static char c_mut_s0[] = "str_pk";
   static char c_mut_s1[] = "str_name";
   static char c_mut_s2[] = "int64_name";
@@ -110,38 +82,39 @@ TEST test_api_crud_string_and_int64_pks(void) {
   imeta.query_select_by_pk = "SELECT * FROM int64_table WHERE id=?";
 
   /* 1. Update with STRING and INT64 PK */
-  g_step_count = 0;
-  ASSERT_EQ(C_ORM_OK, c_orm_update(&g_db, &smeta, &sobj));
-  g_step_count = 0;
-  ASSERT_EQ(C_ORM_OK, c_orm_update(&g_db, &imeta, &iobj));
+  test_api_g_step_count = 0;
+  ASSERT_EQ(C_ORM_OK, c_orm_update(&test_api_g_db, &smeta, &sobj));
+  test_api_g_step_count = 0;
+  ASSERT_EQ(C_ORM_OK, c_orm_update(&test_api_g_db, &imeta, &iobj));
 
   /* Update error branches: missing query_update */
   smeta.query_update = NULL;
-  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_update(&g_db, &smeta, &sobj));
+  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_update(&test_api_g_db, &smeta, &sobj));
   smeta.query_update = "UPDATE str_table SET name=? WHERE id=?";
 
   /* Delete error branches: missing query_delete_by_pk, view */
   smeta.query_delete_by_pk = NULL;
-  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_delete(&g_db, &smeta, &sobj));
+  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_delete(&test_api_g_db, &smeta, &sobj));
   smeta.query_delete_by_pk = "DELETE FROM str_table WHERE id=?";
   smeta.is_view = 1;
-  ASSERT_EQ(C_ORM_ERROR_READ_ONLY, c_orm_delete(&g_db, &smeta, &sobj));
+  ASSERT_EQ(C_ORM_ERROR_READ_ONLY, c_orm_delete(&test_api_g_db, &smeta, &sobj));
   smeta.is_view = 0;
 
   /* Delete error branches: unsupported PK type */
   scols[0].type = C_ORM_TYPE_BLOB;
-  ASSERT_EQ(C_ORM_ERROR_NOT_IMPLEMENTED, c_orm_delete(&g_db, &smeta, &sobj));
+  ASSERT_EQ(C_ORM_ERROR_NOT_IMPLEMENTED,
+            c_orm_delete(&test_api_g_db, &smeta, &sobj));
   /* Delete error branches: no PK column found */
   scols[0].is_pk = 0;
-  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_delete(&g_db, &smeta, &sobj));
+  ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_delete(&test_api_g_db, &smeta, &sobj));
   scols[0].is_pk = 1;
   scols[0].type = C_ORM_TYPE_STRING;
 
   /* 2. Delete with STRING and INT64 PK */
-  g_step_count = 0;
-  ASSERT_EQ(C_ORM_OK, c_orm_delete(&g_db, &smeta, &sobj));
-  g_step_count = 0;
-  ASSERT_EQ(C_ORM_OK, c_orm_delete(&g_db, &imeta, &iobj));
+  test_api_g_step_count = 0;
+  ASSERT_EQ(C_ORM_OK, c_orm_delete(&test_api_g_db, &smeta, &sobj));
+  test_api_g_step_count = 0;
+  ASSERT_EQ(C_ORM_OK, c_orm_delete(&test_api_g_db, &imeta, &iobj));
 
   /* Test c_orm_insert with get_last_insert_rowid returning 0 to exercise
    * get_int_field fallback */
@@ -207,10 +180,10 @@ TEST test_api_crud_string_and_int64_pks(void) {
     par_meta.query_insert =
         "INSERT INTO par_meta (id, belongs_to_id) VALUES (?, ?)";
 
-    g_mock_last_id =
+    test_api_g_mock_last_id =
         0; /* Forces parent_id <= 0, triggering get_int_field fallback! */
-    ASSERT_EQ(C_ORM_OK, c_orm_insert(&g_db, &par_meta, &parent_obj));
-    g_mock_last_id = 123;
+    ASSERT_EQ(C_ORM_OK, c_orm_insert(&test_api_g_db, &par_meta, &parent_obj));
+    test_api_g_mock_last_id = 123;
   }
 
   /* 3. Delete with cascade and STRING/INT64 PK */
@@ -237,10 +210,10 @@ TEST test_api_crud_string_and_int64_pks(void) {
   imeta.relations = rels;
   imeta.num_relations = 2;
 
-  g_step_count = 0;
-  ASSERT_EQ(C_ORM_OK, c_orm_delete(&g_db, &smeta, &sobj));
-  g_step_count = 0;
-  ASSERT_EQ(C_ORM_OK, c_orm_delete(&g_db, &imeta, &iobj));
+  test_api_g_step_count = 0;
+  ASSERT_EQ(C_ORM_OK, c_orm_delete(&test_api_g_db, &smeta, &sobj));
+  test_api_g_step_count = 0;
+  ASSERT_EQ(C_ORM_OK, c_orm_delete(&test_api_g_db, &imeta, &iobj));
 
   /* 4. Update batch with STRING and INT64 PK */
   {
@@ -250,10 +223,12 @@ TEST test_api_crud_string_and_int64_pks(void) {
     sarr[1] = sobj;
     iarr[0] = iobj;
     iarr[1] = iobj;
-    g_step_count = 0;
-    ASSERT_EQ(C_ORM_OK, c_orm_update_batch(&g_db, &smeta, sarr, 2, 800));
-    g_step_count = 0;
-    ASSERT_EQ(C_ORM_OK, c_orm_update_batch(&g_db, &imeta, iarr, 2, 800));
+    test_api_g_step_count = 0;
+    ASSERT_EQ(C_ORM_OK,
+              c_orm_update_batch(&test_api_g_db, &smeta, sarr, 2, 800));
+    test_api_g_step_count = 0;
+    ASSERT_EQ(C_ORM_OK,
+              c_orm_update_batch(&test_api_g_db, &imeta, iarr, 2, 800));
   }
 
   /* Multi-column update batch */
@@ -291,24 +266,19 @@ TEST test_api_crud_string_and_int64_pks(void) {
     mmeta.num_columns = 3;
     mmeta.struct_size = sizeof(struct MultiColObj);
 
-    g_step_count = 0;
-    ASSERT_EQ(C_ORM_OK, c_orm_update_batch(&g_db, &mmeta, marr, 2, 800));
+    test_api_g_step_count = 0;
+    ASSERT_EQ(C_ORM_OK,
+              c_orm_update_batch(&test_api_g_db, &mmeta, marr, 2, 800));
   }
 
   PASS();
 }
 
 /**
- * @brief Forward declaration for test_api_batch_and_iterator_branches.
- * @return GREATEST test result.
- */
-static enum greatest_test_res test_api_batch_and_iterator_branches(void);
-
-/**
  * @brief Tests batch find operations and query iterator lifecycle.
  * @return GREATEST test result.
  */
-TEST test_api_batch_and_iterator_branches(void) {
+enum greatest_test_res test_api_batch_and_iterator_branches(void) {
   struct c_orm_iterator *iter;
   size_t fetched;
   char out_buf[128];
@@ -332,9 +302,9 @@ TEST test_api_batch_and_iterator_branches(void) {
   meta.struct_size = sizeof(int32_t);
   meta.query_select_all = "SELECT id FROM iter_test";
 
-  custom_vt = g_vt;
-  custom_db = g_db;
-  custom_vt.step = mock_step_sequence;
+  custom_vt = test_api_g_vt;
+  custom_db = test_api_g_db;
+  custom_vt.step = test_api_mock_step_sequence;
   custom_db.vtable = &custom_vt;
 
   /* 1. c_orm_find_batch_init */
@@ -342,7 +312,7 @@ TEST test_api_batch_and_iterator_branches(void) {
   ASSERT(iter != NULL);
 
   /* 2. c_orm_iterator_next with rows */
-  g_step_count = 3;
+  test_api_g_step_count = 3;
   ASSERT_EQ(C_ORM_OK, c_orm_iterator_next(iter, out_buf, &fetched));
   ASSERT_EQ(3, fetched);
 
@@ -350,13 +320,14 @@ TEST test_api_batch_and_iterator_branches(void) {
   ASSERT_EQ(C_ORM_OK, c_orm_iterator_close(iter));
 
   /* 4. c_orm_find_one_by_string */
-  g_step_count = 0;
-  ASSERT_EQ(C_ORM_OK, c_orm_find_one_by_string(&g_db, &mega_meta, "username",
-                                               "Alice", out_buf));
+  test_api_g_step_count = 0;
+  ASSERT_EQ(C_ORM_OK,
+            c_orm_find_one_by_string(&test_api_g_db, &test_api_mega_meta,
+                                     "username", "Alice", out_buf));
 
   /* 5. c_orm_find_by_id_string missing query_select_by_pk */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
-            c_orm_find_by_id_string(&g_db, &meta, "1", out_buf));
+            c_orm_find_by_id_string(&test_api_g_db, &meta, "1", out_buf));
 
   /* 6. c_orm_update_partial with multiple fields */
   {
@@ -386,8 +357,9 @@ TEST test_api_batch_and_iterator_branches(void) {
     pmeta.num_columns = 3;
     pmeta.struct_size = 64;
 
-    g_step_count = 0;
-    ASSERT_EQ(C_ORM_OK, c_orm_update_partial(&g_db, &pmeta, pbuf, fields, 2));
+    test_api_g_step_count = 0;
+    ASSERT_EQ(C_ORM_OK,
+              c_orm_update_partial(&test_api_g_db, &pmeta, pbuf, fields, 2));
   }
 
   PASS();
@@ -488,17 +460,11 @@ static c_orm_error_t mock_batch_get_int32(c_orm_query_t *q, int i,
 }
 
 /**
- * @brief Forward declaration for test_api_batch_crud_deep_errors.
- * @return GREATEST test result.
- */
-static enum greatest_test_res test_api_batch_crud_deep_errors(void);
-
-/**
  * @brief Tests deep error branches for batch insert, update, delete, and
  * iteration.
  * @return GREATEST test result.
  */
-TEST test_api_batch_crud_deep_errors(void) {
+enum greatest_test_res test_api_batch_crud_deep_errors(void) {
   static char c_mut_s5[] = "u1";
   static char c_mut_s6[] = "u2";
 
@@ -529,16 +495,16 @@ TEST test_api_batch_crud_deep_errors(void) {
   bvt.prepare = mock_batch_prepare;
   bvt.step = mock_batch_step;
   bvt.bind_int32 = mock_batch_bind_int32;
-  bvt.bind_string = mock_bind_string;
-  bvt.bind_null = mock_bind_null;
+  bvt.bind_string = test_api_mock_bind_string;
+  bvt.bind_null = test_api_mock_bind_null;
   bvt.finalize = mock_batch_finalize;
-  bvt.reset = mock_reset;
-  bvt.is_null = mock_deep_is_null_false;
+  bvt.reset = test_api_mock_reset;
+  bvt.is_null = test_api_mock_deep_is_null_false;
   bvt.get_int32 = mock_batch_get_int32;
-  bvt.get_int64 = mock_deep_get_int64;
-  bvt.get_double = mock_deep_get_double;
-  bvt.get_blob = mock_deep_get_blob;
-  bvt.get_string = mock_deep_get_string;
+  bvt.get_int64 = test_api_mock_deep_get_int64;
+  bvt.get_double = test_api_mock_deep_get_double;
+  bvt.get_blob = test_api_mock_deep_get_blob;
+  bvt.get_string = test_api_mock_deep_get_string;
 
   bdb.vtable = &bvt;
 
@@ -580,14 +546,14 @@ TEST test_api_batch_crud_deep_errors(void) {
                                    C_ORM_ON_CONFLICT_DO_UPDATE, NULL, NULL));
 
   /* string_builder_init OOM */
-  c_orm_set_allocators(mock_deep_malloc, orig_r, orig_f);
-  g_deep_fail_oom = 0;
-  g_deep_alloc_cnt = 0;
+  c_orm_set_allocators(test_api_mock_deep_malloc, orig_r, orig_f);
+  test_api_g_deep_fail_oom = 0;
+  test_api_g_deep_alloc_cnt = 0;
   ASSERT_EQ(C_ORM_ERROR_MEMORY,
             c_orm_insert_batch_ext(&bdb, &Users_meta, items, 2, 0,
                                    C_ORM_ON_CONFLICT_DO_NOTHING, NULL, NULL));
   c_orm_set_allocators(orig_m, orig_r, orig_f);
-  g_deep_fail_oom = -1;
+  test_api_g_deep_fail_oom = -1;
 
   /* 2. update_batch failures */
   /* tx_begin fails */
@@ -616,13 +582,13 @@ TEST test_api_batch_crud_deep_errors(void) {
             c_orm_update_batch(&bdb, &Users_meta, items, 2, 0));
 
   /* string_builder_init OOM */
-  c_orm_set_allocators(mock_deep_malloc, orig_r, orig_f);
-  g_deep_fail_oom = 0;
-  g_deep_alloc_cnt = 0;
+  c_orm_set_allocators(test_api_mock_deep_malloc, orig_r, orig_f);
+  test_api_g_deep_fail_oom = 0;
+  test_api_g_deep_alloc_cnt = 0;
   ASSERT_EQ(C_ORM_ERROR_MEMORY,
             c_orm_update_batch(&bdb, &Users_meta, items, 2, 0));
   c_orm_set_allocators(orig_m, orig_r, orig_f);
-  g_deep_fail_oom = -1;
+  test_api_g_deep_fail_oom = -1;
 
   /* 3. delete_batch failures */
   /* tx_begin fails */
@@ -646,24 +612,24 @@ TEST test_api_batch_crud_deep_errors(void) {
             c_orm_delete_batch(&bdb, &Users_meta, items, 2, 0));
 
   /* string_builder_init OOM */
-  c_orm_set_allocators(mock_deep_malloc, orig_r, orig_f);
-  g_deep_fail_oom = 0;
-  g_deep_alloc_cnt = 0;
+  c_orm_set_allocators(test_api_mock_deep_malloc, orig_r, orig_f);
+  test_api_g_deep_fail_oom = 0;
+  test_api_g_deep_alloc_cnt = 0;
   ASSERT_EQ(C_ORM_ERROR_MEMORY,
             c_orm_delete_batch(&bdb, &Users_meta, items, 2, 0));
   c_orm_set_allocators(orig_m, orig_r, orig_f);
-  g_deep_fail_oom = -1;
+  test_api_g_deep_fail_oom = -1;
 
   /* 4. Iterator errors */
   /* find_batch_init OOM */
-  c_orm_set_allocators(mock_deep_malloc, orig_r, orig_f);
-  g_deep_fail_oom = 0;
-  g_deep_alloc_cnt = 0;
+  c_orm_set_allocators(test_api_mock_deep_malloc, orig_r, orig_f);
+  test_api_g_deep_fail_oom = 0;
+  test_api_g_deep_alloc_cnt = 0;
   ASSERT_EQ(C_ORM_ERROR_MEMORY,
             c_orm_find_batch_init(&bdb, &Users_meta, "SELECT * FROM users", 1,
                                   &iter));
   c_orm_set_allocators(orig_m, orig_r, orig_f);
-  g_deep_fail_oom = -1;
+  test_api_g_deep_fail_oom = -1;
 
   /* find_batch_init prepare error */
   g_batch_fail_vtable = 1;
@@ -702,17 +668,11 @@ TEST test_api_batch_crud_deep_errors(void) {
 }
 
 /**
- * @brief Forward declaration for test_api_crud_missing_error_branches.
- * @return GREATEST test result.
- */
-static enum greatest_test_res test_api_crud_missing_error_branches(void);
-
-/**
  * @brief Tests missing error branches for hooks, bindings, and multi-stage
  * operations.
  * @return GREATEST test result.
  */
-TEST test_api_crud_missing_error_branches(void) {
+enum greatest_test_res test_api_crud_missing_error_branches(void) {
   static char c_mut_s7[] = "test_user";
 
   struct Users u;
@@ -726,71 +686,71 @@ TEST test_api_crud_missing_error_branches(void) {
 
   memcpy(&u_meta, &Users_meta, sizeof(u_meta));
 
-  custom_vt = g_vt;
-  custom_db = g_db;
-  custom_vt.step = mock_stage_step;
-  custom_vt.prepare = mock_stage_prepare;
-  custom_vt.bind_int32 = mock_stage_bind_int32;
-  custom_vt.finalize = mock_stage_finalize;
+  custom_vt = test_api_g_vt;
+  custom_db = test_api_g_db;
+  custom_vt.step = test_api_mock_stage_step;
+  custom_vt.prepare = test_api_mock_stage_prepare;
+  custom_vt.bind_int32 = test_api_mock_stage_bind_int32;
+  custom_vt.finalize = test_api_mock_stage_finalize;
   custom_db.vtable = &custom_vt;
 
   /* 1. Insert hooks: BEFORE_INSERT, BEFORE_SAVE, AFTER_INSERT, AFTER_SAVE */
-  u_meta.hooks[C_ORM_HOOK_BEFORE_INSERT] = dummy_failing_hook;
+  u_meta.hooks[C_ORM_HOOK_BEFORE_INSERT] = test_api_dummy_failing_hook;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&custom_db, &u_meta, &u));
   u_meta.hooks[C_ORM_HOOK_BEFORE_INSERT] = NULL;
 
-  u_meta.hooks[C_ORM_HOOK_BEFORE_SAVE] = dummy_failing_hook;
+  u_meta.hooks[C_ORM_HOOK_BEFORE_SAVE] = test_api_dummy_failing_hook;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&custom_db, &u_meta, &u));
   u_meta.hooks[C_ORM_HOOK_BEFORE_SAVE] = NULL;
 
-  u_meta.hooks[C_ORM_HOOK_AFTER_INSERT] = dummy_failing_hook;
+  u_meta.hooks[C_ORM_HOOK_AFTER_INSERT] = test_api_dummy_failing_hook;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&custom_db, &u_meta, &u));
   u_meta.hooks[C_ORM_HOOK_AFTER_INSERT] = NULL;
 
-  u_meta.hooks[C_ORM_HOOK_AFTER_SAVE] = dummy_failing_hook;
+  u_meta.hooks[C_ORM_HOOK_AFTER_SAVE] = test_api_dummy_failing_hook;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&custom_db, &u_meta, &u));
   u_meta.hooks[C_ORM_HOOK_AFTER_SAVE] = NULL;
 
   /* 2. Insert bind failure and step failure */
-  g_mock_err_stage = 3; /* bind fails */
+  test_api_g_mock_err_stage = 3; /* bind fails */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&custom_db, &u_meta, &u));
 
-  g_mock_err_stage = 1; /* step fails */
+  test_api_g_mock_err_stage = 1; /* step fails */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&custom_db, &u_meta, &u));
-  g_mock_err_stage = 0;
+  test_api_g_mock_err_stage = 0;
 
   /* 3. Update bind failure, step failure, finalize failure */
-  g_mock_err_stage = 3; /* bind fails */
+  test_api_g_mock_err_stage = 3; /* bind fails */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_update(&custom_db, &u_meta, &u));
 
-  g_mock_err_stage = 1; /* step fails */
+  test_api_g_mock_err_stage = 1; /* step fails */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_update(&custom_db, &u_meta, &u));
 
-  g_mock_err_stage = 4; /* finalize fails */
+  test_api_g_mock_err_stage = 4; /* finalize fails */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_update(&custom_db, &u_meta, &u));
-  g_mock_err_stage = 0;
+  test_api_g_mock_err_stage = 0;
 
   /* 4. Delete hooks and driver failures */
-  u_meta.hooks[C_ORM_HOOK_BEFORE_DELETE] = dummy_failing_hook;
+  u_meta.hooks[C_ORM_HOOK_BEFORE_DELETE] = test_api_dummy_failing_hook;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_delete(&custom_db, &u_meta, &u));
   u_meta.hooks[C_ORM_HOOK_BEFORE_DELETE] = NULL;
 
-  u_meta.hooks[C_ORM_HOOK_AFTER_DELETE] = dummy_failing_hook;
+  u_meta.hooks[C_ORM_HOOK_AFTER_DELETE] = test_api_dummy_failing_hook;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_delete(&custom_db, &u_meta, &u));
   u_meta.hooks[C_ORM_HOOK_AFTER_DELETE] = NULL;
 
-  g_mock_err_stage = 3; /* bind fails */
+  test_api_g_mock_err_stage = 3; /* bind fails */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_delete(&custom_db, &u_meta, &u));
 
-  g_mock_err_stage = 1; /* step fails */
+  test_api_g_mock_err_stage = 1; /* step fails */
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_delete(&custom_db, &u_meta, &u));
-  g_mock_err_stage = 0;
+  test_api_g_mock_err_stage = 0;
 
   /* 5. Hook successes (mock_hook_success returns C_ORM_OK) */
-  u_meta.hooks[C_ORM_HOOK_BEFORE_SAVE] = mock_hook_success;
-  u_meta.hooks[C_ORM_HOOK_BEFORE_INSERT] = mock_hook_success;
-  u_meta.hooks[C_ORM_HOOK_AFTER_INSERT] = mock_hook_success;
-  u_meta.hooks[C_ORM_HOOK_AFTER_SAVE] = mock_hook_success;
+  u_meta.hooks[C_ORM_HOOK_BEFORE_SAVE] = test_api_mock_hook_success;
+  u_meta.hooks[C_ORM_HOOK_BEFORE_INSERT] = test_api_mock_hook_success;
+  u_meta.hooks[C_ORM_HOOK_AFTER_INSERT] = test_api_mock_hook_success;
+  u_meta.hooks[C_ORM_HOOK_AFTER_SAVE] = test_api_mock_hook_success;
   ASSERT_EQ(C_ORM_OK, c_orm_insert(&custom_db, &u_meta, &u));
   u_meta.hooks[C_ORM_HOOK_BEFORE_SAVE] = NULL;
   u_meta.hooks[C_ORM_HOOK_BEFORE_INSERT] = NULL;
@@ -798,15 +758,15 @@ TEST test_api_crud_missing_error_branches(void) {
   u_meta.hooks[C_ORM_HOOK_AFTER_SAVE] = NULL;
 
   /* Insert finalize failure */
-  g_mock_err_stage = 4;
+  test_api_g_mock_err_stage = 4;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_insert(&custom_db, &u_meta, &u));
-  g_mock_err_stage = 0;
+  test_api_g_mock_err_stage = 0;
 
   /* Update hooks returning C_ORM_OK */
-  u_meta.hooks[C_ORM_HOOK_BEFORE_UPDATE] = mock_hook_success;
-  u_meta.hooks[C_ORM_HOOK_BEFORE_SAVE] = mock_hook_success;
-  u_meta.hooks[C_ORM_HOOK_AFTER_UPDATE] = mock_hook_success;
-  u_meta.hooks[C_ORM_HOOK_AFTER_SAVE] = mock_hook_success;
+  u_meta.hooks[C_ORM_HOOK_BEFORE_UPDATE] = test_api_mock_hook_success;
+  u_meta.hooks[C_ORM_HOOK_BEFORE_SAVE] = test_api_mock_hook_success;
+  u_meta.hooks[C_ORM_HOOK_AFTER_UPDATE] = test_api_mock_hook_success;
+  u_meta.hooks[C_ORM_HOOK_AFTER_SAVE] = test_api_mock_hook_success;
   ASSERT_EQ(C_ORM_OK, c_orm_update(&custom_db, &u_meta, &u));
   u_meta.hooks[C_ORM_HOOK_BEFORE_UPDATE] = NULL;
   u_meta.hooks[C_ORM_HOOK_BEFORE_SAVE] = NULL;
@@ -814,45 +774,45 @@ TEST test_api_crud_missing_error_branches(void) {
   u_meta.hooks[C_ORM_HOOK_AFTER_SAVE] = NULL;
 
   /* Delete hooks returning C_ORM_OK and finalize failure */
-  u_meta.hooks[C_ORM_HOOK_BEFORE_DELETE] = mock_hook_success;
-  u_meta.hooks[C_ORM_HOOK_AFTER_DELETE] = mock_hook_success;
+  u_meta.hooks[C_ORM_HOOK_BEFORE_DELETE] = test_api_mock_hook_success;
+  u_meta.hooks[C_ORM_HOOK_AFTER_DELETE] = test_api_mock_hook_success;
   ASSERT_EQ(C_ORM_OK, c_orm_delete(&custom_db, &u_meta, &u));
   u_meta.hooks[C_ORM_HOOK_BEFORE_DELETE] = NULL;
   u_meta.hooks[C_ORM_HOOK_AFTER_DELETE] = NULL;
 
-  g_mock_err_stage = 4;
+  test_api_g_mock_err_stage = 4;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_delete(&custom_db, &u_meta, &u));
-  g_mock_err_stage = 0;
+  test_api_g_mock_err_stage = 0;
 
   /* 6. PK bind failure on update */
-  g_mock_fail_pk_bind = 1;
+  test_api_g_mock_fail_pk_bind = 1;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN, c_orm_update(&custom_db, &u_meta, &u));
-  g_mock_fail_pk_bind = 0;
+  test_api_g_mock_fail_pk_bind = 0;
 
   /* 7. Batch step and hook failures */
-  g_mock_err_stage = 1;
+  test_api_g_mock_err_stage = 1;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_delete_batch(&custom_db, &u_meta, &u, 1, 0));
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_update_batch(&custom_db, &u_meta, &u, 1, 0));
-  g_mock_err_stage = 0;
+  test_api_g_mock_err_stage = 0;
 
-  u_meta.hooks[C_ORM_HOOK_AFTER_DELETE] = dummy_failing_hook;
+  u_meta.hooks[C_ORM_HOOK_AFTER_DELETE] = test_api_dummy_failing_hook;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_delete_batch(&custom_db, &u_meta, &u, 1, 0));
   u_meta.hooks[C_ORM_HOOK_AFTER_DELETE] = NULL;
 
-  u_meta.hooks[C_ORM_HOOK_AFTER_UPDATE] = dummy_failing_hook;
+  u_meta.hooks[C_ORM_HOOK_AFTER_UPDATE] = test_api_dummy_failing_hook;
   ASSERT_EQ(C_ORM_ERROR_UNKNOWN,
             c_orm_update_batch(&custom_db, &u_meta, &u, 1, 0));
   u_meta.hooks[C_ORM_HOOK_AFTER_UPDATE] = NULL;
 
   /* 8. c_orm_find_one_by_string prepare failure */
-  g_mock_err_stage = 2;
+  test_api_g_mock_err_stage = 2;
   ASSERT_EQ(
       C_ORM_ERROR_UNKNOWN,
       c_orm_find_one_by_string(&custom_db, &u_meta, "username", "val", &u));
-  g_mock_err_stage = 0;
+  test_api_g_mock_err_stage = 0;
 
   /* 9. c_orm_validate_relations external meta */
   {
@@ -874,9 +834,3 @@ TEST test_api_crud_missing_error_branches(void) {
 
   PASS();
 }
-
-#ifdef __cplusplus
-}
-#endif /* __cplusplus */
-
-#endif /* TEST_API_CRUD_H */

@@ -91,15 +91,8 @@ def find_and_init_libclang():
 
 
 PARENT_TU_MAP = {
-    "tests/e2e/test_abstract_struct_oom.h": "tests/e2e/test_abstract_struct.c",
+    "tests/e2e/test_abstract_struct_oom.h": "tests/e2e/test_abstract_struct_drivers.c",
     "tests/e2e/test_cdd_c_ir_oom.h": "tests/e2e/test_cdd_c_ir.c",
-    "tests/e2e/test_api_helpers.h": "tests/e2e/test_api_coverage.c",
-    "tests/e2e/test_api_collections.h": "tests/e2e/test_api_coverage.c",
-    "tests/e2e/test_api_crud.h": "tests/e2e/test_api_coverage.c",
-    "tests/e2e/test_api_exhaust.h": "tests/e2e/test_api_coverage.c",
-    "tests/e2e/test_api_hydration.h": "tests/e2e/test_api_coverage.c",
-    "tests/e2e/test_api_relations.h": "tests/e2e/test_api_coverage.c",
-    "tests/e2e/test_api_transactions.h": "tests/e2e/test_api_coverage.c",
 }
 
 
