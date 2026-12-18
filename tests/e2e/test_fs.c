@@ -16,10 +16,6 @@
 /* clang-format on */
 
 #ifdef C_ORM_TEST_ALLOCATOR
-/** @brief Flag exported by `cdd_c_compat.c` to simulate `c_orm_fclose` failure.
- */
-C_ORM_EXPORT extern int c_orm_mock_fclose_fail;
-
 /** @brief Countdown before `test_fs_oom_malloc` returns `C_ORM_ERROR_MEMORY`.
  */
 static int g_fs_oom_cd = -1;

@@ -6,10 +6,6 @@
 #ifndef C_ORM_TEST_GREATEST_COVERAGE_H
 #define C_ORM_TEST_GREATEST_COVERAGE_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif /* __cplusplus */
-
 /* clang-format off */
 #include <setjmp.h>
 #include <greatest.h>
@@ -21,6 +17,10 @@ extern "C" {
 #include "c_orm_meta.h"
 #include "test_assert_zero_branch.h"
 /* clang-format on */
+
+#ifdef __cplusplus
+extern "C" {
+#endif /* __cplusplus */
 
 /**
  * @brief Instantiates Greatest main test runner definitions.

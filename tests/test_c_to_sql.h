@@ -6,10 +6,6 @@
 #ifndef TEST_C_TO_SQL_H
 #define TEST_C_TO_SQL_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif /* __cplusplus */
-
 /* clang-format off */
 #include "c_orm_safe_crt.h"
 #include "c_orm_c_to_sql.h"
@@ -19,6 +15,10 @@ extern "C" {
 #include <stdlib.h>
 #include "test_assert_zero_branch.h"
 /* clang-format on */
+
+#ifdef __cplusplus
+extern "C" {
+#endif /* __cplusplus */
 
 #ifndef TEST_C_TO_SQL_TMP_FILE
 /** @brief Default temporary filename for standalone C-to-SQL test output. */

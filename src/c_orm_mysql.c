@@ -156,11 +156,13 @@ typedef struct st_mysql_bind {
   /** @brief Internal client-library current row byte pointer. */
   unsigned char *row_ptr;
   /** @brief Internal client-library parameter serialization hook. */
-  void (*store_param_func)(void *net, struct st_mysql_bind *param);
+  void (*mysql_store_param_func)(void *net, struct st_mysql_bind *param);
   /** @brief Internal client-library column fetch conversion hook. */
-  void (*fetch_result)(struct st_mysql_bind *, void *, unsigned char **row);
+  void (*mysql_fetch_result)(struct st_mysql_bind *, void *,
+                             unsigned char **row);
   /** @brief Internal client-library column skip hook. */
-  void (*skip_result)(struct st_mysql_bind *, void *, unsigned char **row);
+  void (*mysql_skip_result)(struct st_mysql_bind *, void *,
+                            unsigned char **row);
   /** @brief Byte capacity of buffer. */
   unsigned long buffer_length;
   /** @brief Byte offset for incremental column fetching. */
@@ -1439,8 +1441,8 @@ static c_orm_error_t mysql_drv_step(c_orm_query_t *query, int *out_has_row) {
           c_orm_error_t mrc = c_orm_system_malloc(
               len + 1, (void **)&q_data->result_buffers[col_i]);
           if (mrc != C_ORM_OK) {
-            mysql_clear_row_buffers(q_data);
-            return mrc;
+            clr_rc = mysql_clear_row_buffers(q_data);
+            return (clr_rc != C_ORM_OK) ? clr_rc : mrc;
           }
           q_data->result_binds[col_i].buffer = q_data->result_buffers[col_i];
           q_data->result_binds[col_i].buffer_length = len + 1;
@@ -1452,9 +1454,12 @@ static c_orm_error_t mysql_drv_step(c_orm_query_t *query, int *out_has_row) {
           if (fc_rc != 0) {
             c_orm_error_t err_rc =
                 set_error(q_data->db, mysql_stmt_error(q_data->stmt));
-            mysql_clear_row_buffers(q_data);
+            clr_rc = mysql_clear_row_buffers(q_data);
             if (err_rc != C_ORM_OK) {
               return err_rc;
+            }
+            if (clr_rc != C_ORM_OK) {
+              return clr_rc;
             }
             return C_ORM_ERROR_STEP;
           }
@@ -1464,18 +1469,24 @@ static c_orm_error_t mysql_drv_step(c_orm_query_t *query, int *out_has_row) {
       *out_has_row = 1;
       return C_ORM_OK;
     } else if (fetch_rc == MYSQL_NO_DATA) {
-      mysql_clear_row_buffers(q_data);
+      c_orm_error_t clr_rc = mysql_clear_row_buffers(q_data);
+      if (clr_rc != C_ORM_OK) {
+        return clr_rc;
+      }
       *out_has_row = 0;
       return C_ORM_OK;
     }
   }
 
-  mysql_clear_row_buffers(q_data);
   {
+    c_orm_error_t clr_rc = mysql_clear_row_buffers(q_data);
     c_orm_error_t err_rc =
         set_error(q_data->db, mysql_stmt_error(q_data->stmt));
     if (err_rc != C_ORM_OK) {
       return err_rc;
+    }
+    if (clr_rc != C_ORM_OK) {
+      return clr_rc;
     }
   }
   return C_ORM_ERROR_STEP;

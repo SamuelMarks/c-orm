@@ -6,10 +6,6 @@
 #ifndef C_CDD_TEST_SQL_TO_C_H
 #define C_CDD_TEST_SQL_TO_C_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif /* __cplusplus */
-
 /* clang-format off */
 #include "c_orm_safe_crt.h"
 #include "c_orm_sql_to_c.h"
@@ -19,6 +15,10 @@ extern "C" {
 #include <string.h>
 #include "test_assert_zero_branch.h"
 /* clang-format on */
+
+#ifdef __cplusplus
+extern "C" {
+#endif /* __cplusplus */
 
 /**
  * @brief Executes test_sql_to_c_header_emit.

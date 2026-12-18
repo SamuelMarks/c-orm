@@ -231,13 +231,6 @@ static c_orm_error_t get_last_trace_mock(c_orm_db_t *db, const char **out) {
   return C_ORM_OK;
 }
 
-C_ORM_EXPORT c_orm_error_t
-c_orm_db_attach_identity_map(c_orm_db_t *db, c_orm_identity_map_t *map);
-C_ORM_EXPORT c_orm_error_t c_orm_register_query_interceptor(
-    c_orm_db_t *db, c_orm_interceptor_cb hook, void *context);
-C_ORM_EXPORT c_orm_error_t c_orm_register_hydration_interceptor(
-    c_orm_db_t *db, c_orm_interceptor_cb hook, void *context);
-
 /**
  * @brief Test database handle configuration, hooks, and telemetry.
  * @return GREATEST test result.

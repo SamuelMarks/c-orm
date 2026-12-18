@@ -6,10 +6,6 @@
 #ifndef LEGACY_CDD_DB_TEST_C_TO_SQL_H
 #define LEGACY_CDD_DB_TEST_C_TO_SQL_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif /* __cplusplus */
-
 #ifndef TEST_C_TO_SQL_TMP_FILE
 /** @brief Distinct temporary filename for legacy C-to-SQL test runner. */
 #define TEST_C_TO_SQL_TMP_FILE "test_c_to_sql_legacy.txt"
@@ -18,6 +14,10 @@ extern "C" {
 /* clang-format off */
 #include "../../tests/test_c_to_sql.h"
 /* clang-format on */
+
+#ifdef __cplusplus
+extern "C" {
+#endif /* __cplusplus */
 
 #ifdef __cplusplus
 }

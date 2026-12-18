@@ -230,10 +230,13 @@ run_cobol_ledger_on_db(c_orm_db_t *db, const char *db_url, const char *cpy_src,
     printf("DDL execution failed: %d\n", (int)rc);
     goto cleanup_rec;
   }
-  c_orm_system_free(ddl_sql);
-  ddl_sql = NULL;
-
-  rc = c_orm_insert(db, &AcctLedger_meta, &inbound);
+  {
+    c_orm_error_t frc = c_orm_system_free(ddl_sql);
+    ddl_sql = NULL;
+    rc = c_orm_insert(db, &AcctLedger_meta, &inbound);
+    rc = (c_orm_error_t)((frc != C_ORM_OK) * (int)frc +
+                         (frc == C_ORM_OK) * (int)rc);
+  }
   if (rc != C_ORM_OK) {
     printf("c_orm_insert failed: %d\n", (int)rc);
     goto cleanup_rec;

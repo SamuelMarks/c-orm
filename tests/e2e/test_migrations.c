@@ -289,12 +289,6 @@ c_orm_error_t test_mig_my_mig_finalize(c_orm_query_t *query) {
 }
 
 /**
- * @brief Forward declaration of migration test suite.
- * @param migrations_suite Suite runner function name.
- */
-SUITE(migrations_suite);
-
-/**
  * @brief Test logger callback returning success.
  * @param msg Log message string.
  * @return C_ORM_OK.

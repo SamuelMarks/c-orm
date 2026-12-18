@@ -670,7 +670,8 @@ sql_parse_projection_items(const struct sql_token_list_t *list,
 c_orm_error_t sql_parse_select(const struct sql_token_list_t *list,
                                struct CddCQueryProjection **out_proj,
                                struct sql_parse_error_t *out_error) {
-  c_orm_error_t rc;
+  c_orm_error_t rc = C_ORM_OK;
+  c_orm_error_t init_rc;
   size_t i;
 
   if (out_error) {
@@ -687,7 +688,7 @@ c_orm_error_t sql_parse_select(const struct sql_token_list_t *list,
   if (rc != C_ORM_OK) {
     return rc;
   }
-  rc = cdd_c_query_projection_init((cdd_c_query_projection_t *)*out_proj);
+  init_rc = cdd_c_query_projection_init((cdd_c_query_projection_t *)*out_proj);
 
   if (list && list->tokens) {
     for (i = 0; i < list->size; ++i) {
@@ -704,7 +705,8 @@ c_orm_error_t sql_parse_select(const struct sql_token_list_t *list,
     }
   }
 
-  return rc;
+  return (c_orm_error_t)((init_rc != C_ORM_OK) * (int)init_rc +
+                         (init_rc == C_ORM_OK) * (int)rc);
 
 select_proj_err:
   cdd_c_query_projection_free((cdd_c_query_projection_t *)*out_proj);
@@ -716,7 +718,8 @@ select_proj_err:
 c_orm_error_t sql_parse_returning(const struct sql_token_list_t *list,
                                   struct CddCQueryProjection **out_proj,
                                   struct sql_parse_error_t *out_error) {
-  c_orm_error_t rc;
+  c_orm_error_t rc = C_ORM_OK;
+  c_orm_error_t init_rc;
   size_t i;
 
   if (out_error) {
@@ -733,7 +736,7 @@ c_orm_error_t sql_parse_returning(const struct sql_token_list_t *list,
   if (rc != C_ORM_OK) {
     return rc;
   }
-  rc = cdd_c_query_projection_init((cdd_c_query_projection_t *)*out_proj);
+  init_rc = cdd_c_query_projection_init((cdd_c_query_projection_t *)*out_proj);
 
   if (list && list->tokens) {
     for (i = 0; i < list->size; ++i) {
@@ -750,7 +753,8 @@ c_orm_error_t sql_parse_returning(const struct sql_token_list_t *list,
     }
   }
 
-  return rc;
+  return (c_orm_error_t)((init_rc != C_ORM_OK) * (int)init_rc +
+                         (init_rc == C_ORM_OK) * (int)rc);
 
 returning_proj_err:
   cdd_c_query_projection_free((cdd_c_query_projection_t *)*out_proj);

@@ -6,16 +6,16 @@
 #ifndef C_CDD_TEST_SQL_H
 #define C_CDD_TEST_SQL_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif /* __cplusplus */
-
 /* clang-format off */
 #include "c_orm_sql.h"
 #define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
 #include "test_assert_zero_branch.h"
 /* clang-format on */
+
+#ifdef __cplusplus
+extern "C" {
+#endif /* __cplusplus */
 
 /**
  * @brief Executes test_sql_lexer_basic.

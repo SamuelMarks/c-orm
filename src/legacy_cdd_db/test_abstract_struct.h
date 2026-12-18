@@ -6,10 +6,6 @@
 #ifndef C_CDD_TEST_ABSTRACT_STRUCT_H
 #define C_CDD_TEST_ABSTRACT_STRUCT_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif /* __cplusplus */
-
 /* clang-format off */
 #include "c_orm_safe_crt.h"
 #include "abstract_struct.h"
@@ -25,6 +21,10 @@ extern "C" {
 #include "test_abstract_struct_oom.h"
 #include "test_assert_zero_branch.h"
 /* clang-format on */
+
+#ifdef __cplusplus
+extern "C" {
+#endif /* __cplusplus */
 
 /**
  * @brief Executes test_abstract_struct_memory_layout.

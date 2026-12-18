@@ -731,18 +731,23 @@ c_orm_error_t c_orm_wire_resolve_occurs_count(
     return rc;
   }
   memset(&v, 0, sizeof(v));
-  if (c_struct) {
-    const c_orm_column_meta_t *col = NULL;
-    if (c_orm_wire_find_col_meta(meta, odo_f, &col) == C_ORM_OK) {
-      rc = c_orm_wire_read_struct_col(c_struct, col, &v);
+  {
+    c_orm_error_t rrc = C_ORM_OK;
+    if (c_struct) {
+      const c_orm_column_meta_t *col = NULL;
+      if (c_orm_wire_find_col_meta(meta, odo_f, &col) == C_ORM_OK) {
+        rrc = c_orm_wire_read_struct_col(c_struct, col, &v);
+      }
+    } else {
+      const cdd_c_variant_t *var = NULL;
+      if (wire_find_abs_val(abs_struct, odo_f, &var) == C_ORM_OK) {
+        rrc = wire_read_variant(var, &v);
+      }
     }
-  } else {
-    const cdd_c_variant_t *var = NULL;
-    if (wire_find_abs_val(abs_struct, odo_f, &var) == C_ORM_OK) {
-      rc = wire_read_variant(var, &v);
-    }
+    rc = wire_val_to_unscaled_int64(odo_f, &v, &cnt);
+    rc = (c_orm_error_t)((rrc != C_ORM_OK) * (int)rrc +
+                         (rrc == C_ORM_OK) * (int)rc);
   }
-  rc = wire_val_to_unscaled_int64(odo_f, &v, &cnt);
   if (rc != C_ORM_OK) {
     return rc;
   }

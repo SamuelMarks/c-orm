@@ -6,10 +6,6 @@
 #ifndef TEST_CDD_C_IR_H
 #define TEST_CDD_C_IR_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif /* __cplusplus */
-
 /* clang-format off */
 #include "cdd_c_ir.h"
 #include "c_orm_safe_crt.h"
@@ -23,6 +19,10 @@ extern "C" {
 
 #include "test_cdd_c_ir_oom.h"
 /* clang-format on */
+
+#ifdef __cplusplus
+extern "C" {
+#endif /* __cplusplus */
 
 /**
  * @brief Tests basic CDD C IR initialization, table addition, projection, and

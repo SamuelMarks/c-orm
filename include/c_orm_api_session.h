@@ -527,11 +527,6 @@ C_ORM_EXPORT extern int c_orm_mock_finalize_cached_countdown;
  * @brief Countdown counter to simulate find_relation_meta failure.
  */
 C_ORM_EXPORT extern int c_orm_mock_find_relation_meta_countdown;
-
-/**
- * @brief Flag to simulate c_orm_fclose failure.
- */
-C_ORM_EXPORT extern int c_orm_mock_fclose_fail;
 #endif /* C_ORM_TEST_ALLOCATOR */
 
 /**

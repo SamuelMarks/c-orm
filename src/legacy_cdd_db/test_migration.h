@@ -6,10 +6,6 @@
 #ifndef C_CDD_TEST_MIGRATION_H
 #define C_CDD_TEST_MIGRATION_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif /* __cplusplus */
-
 /* clang-format off */
 #include "c_orm_safe_crt.h"
 #include "functions/parse/fs.h"
@@ -23,6 +19,10 @@ extern "C" {
 #include <string.h>
 #include "test_assert_zero_branch.h"
 /* clang-format on */
+
+#ifdef __cplusplus
+extern "C" {
+#endif /* __cplusplus */
 
 /**
  * @brief Executes test_parse_migration_file_valid.

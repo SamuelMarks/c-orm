@@ -7,13 +7,14 @@
 #ifndef TEST_ABSTRACT_STRUCT_OOM_H
 #define TEST_ABSTRACT_STRUCT_OOM_H
 
+/* clang-format off */
+#include "c_orm_meta.h"
+#include "test_assert_zero_branch.h"
+/* clang-format on */
+
 #ifdef __cplusplus
 extern "C" {
 #endif /* __cplusplus */
-
-/* clang-format off */
-#include "test_assert_zero_branch.h"
-/* clang-format on */
 
 /** @brief Countdown counter before injecting allocation failure. */
 static int astruct_oom_countdown = 0;
@@ -83,11 +84,13 @@ static void *mock_parson_malloc(size_t size) {
  */
 static void mock_parson_free(void *ptr) { free(ptr); }
 
+#ifndef C_ORM_TEST_ABSTRACT_STRUCT_COMMON_H
 /**
  * @brief Forward declaration for test_abstract_struct_oom_coverage.
  * @return GREATEST test result.
  */
 enum greatest_test_res test_abstract_struct_oom_coverage(void);
+#endif
 
 /**
  * @brief Comprehensive OOM coverage tests for abstract struct operations and

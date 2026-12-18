@@ -915,10 +915,12 @@ C_ORM_EXPORT c_orm_error_t c_orm_attach(c_orm_db_t *db,
   if (rel->type == C_ORM_RELATION_ONE_TO_MANY) {
     int64_t parent_pk = 0;
     void **fk_alloc_slot = NULL;
-    rc = api_nullable_null_int_slot(rel->target_meta, child_obj,
-                                    rel->foreign_key, &fk_alloc_slot);
+    c_orm_error_t slot_rc = api_nullable_null_int_slot(
+        rel->target_meta, child_obj, rel->foreign_key, &fk_alloc_slot);
     rc = c_orm_api_get_int_field(parent_meta, parent_obj, rel->local_key,
                                  &parent_pk);
+    rc = (c_orm_error_t)((slot_rc != C_ORM_OK) * (int)slot_rc +
+                         (slot_rc == C_ORM_OK) * (int)rc);
     if (rc != C_ORM_OK) {
       LOG_DEBUG("c_orm_attach: exit");
       return rc;

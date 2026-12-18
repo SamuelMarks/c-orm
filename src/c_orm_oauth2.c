@@ -619,16 +619,21 @@ C_ORM_EXPORT c_orm_error_t c_orm_user_verify_credentials(c_orm_db_t *db,
     return rc;
   }
 
-  if (user.password_hash) {
-    char derived_hex[65];
-    rc = c_orm_oauth2_pbkdf2_password_hex(password, user.salt ? user.salt : "",
-                                          derived_hex);
-    *out_is_valid =
-        oauth2_calc_constant_time_eq(user.password_hash, derived_hex);
-    memset(derived_hex, 0, sizeof(derived_hex));
-  }
+  {
+    c_orm_error_t prc = C_ORM_OK;
+    if (user.password_hash) {
+      char derived_hex[65];
+      prc = c_orm_oauth2_pbkdf2_password_hex(
+          password, user.salt ? user.salt : "", derived_hex);
+      *out_is_valid =
+          oauth2_calc_constant_time_eq(user.password_hash, derived_hex);
+      memset(derived_hex, 0, sizeof(derived_hex));
+    }
 
-  rc = oauth2_user_strings_free(&user);
+    rc = oauth2_user_strings_free(&user);
+    rc = (c_orm_error_t)((prc != C_ORM_OK) * (int)prc +
+                         (prc == C_ORM_OK) * (int)rc);
+  }
   LOG_DEBUG("c_orm_user_verify_credentials: exiting");
   return rc;
 }

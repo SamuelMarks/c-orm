@@ -373,14 +373,17 @@ C_ORM_EXPORT c_orm_error_t c_orm_user_hash_password(const char *password,
                                                     char **out_hash) {
   char hex[65];
   char *buf = NULL;
+  c_orm_error_t prc;
   c_orm_error_t rc;
 
   if (!password || !out_hash) {
     return C_ORM_ERROR_NULL_POINTER;
   }
   *out_hash = NULL;
-  rc = c_orm_oauth2_pbkdf2_password_hex(password, salt, hex);
+  prc = c_orm_oauth2_pbkdf2_password_hex(password, salt, hex);
   rc = c_orm_system_malloc(65, (void **)&buf);
+  rc = (c_orm_error_t)((prc != C_ORM_OK) * (int)prc +
+                       (prc == C_ORM_OK) * (int)rc);
   if (rc != C_ORM_OK) {
     return rc;
   }

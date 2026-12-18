@@ -6,13 +6,14 @@
 #ifndef TEST_CDD_C_IR_OOM_H
 #define TEST_CDD_C_IR_OOM_H
 
+/* clang-format off */
+#include "c_orm_meta.h"
+#include "test_assert_zero_branch.h"
+/* clang-format on */
+
 #ifdef __cplusplus
 extern "C" {
 #endif /* __cplusplus */
-
-/* clang-format off */
-#include "test_assert_zero_branch.h"
-/* clang-format on */
 
 /** @brief Counter decremented before triggering simulated malloc/realloc
  * failure. */

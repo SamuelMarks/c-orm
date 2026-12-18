@@ -6,14 +6,14 @@
 #ifndef C_ORM_TEST_ASSERT_ZERO_BRANCH_H
 #define C_ORM_TEST_ASSERT_ZERO_BRANCH_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif /* __cplusplus */
-
 /* clang-format off */
 #include <stddef.h>
 #include <greatest.h>
 /* clang-format on */
+
+#ifdef __cplusplus
+extern "C" {
+#endif /* __cplusplus */
 
 /**
  * @brief Executes a single Greatest test function with a setjmp failure frame.

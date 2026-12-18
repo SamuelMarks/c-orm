@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.15...4.0)
 foreach(_pol CMP0069 CMP0077 CMP0079 CMP0091 CMP0092 CMP0126 CMP0135 CMP0141)
     if(POLICY ${_pol})
         cmake_policy(SET ${_pol} NEW)
+        set(CMAKE_POLICY_DEFAULT_${_pol} NEW)
     endif()
 endforeach()
 
@@ -349,6 +350,14 @@ elseif(_C_ORM_IS_GNU_FRONTEND)
         -Wstrict-prototypes
         -Wold-style-definition
         -Wwrite-strings
+        -Wshadow
+        -Wundef
+        -Wformat=2
+        -Wpointer-arith
+        -Wnested-externs
+        -Wcast-qual
+        -Wconversion
+        -Wsign-conversion
         $<$<BOOL:${C_ORM_IS_TOP_LEVEL}>:-Werror>
     )
 endif()
