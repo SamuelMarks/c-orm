@@ -118,7 +118,7 @@ ctest --test-dir build --output-on-failure
 - `C_ORM_BUILD_CLI` (Default: `ON` when top-level, `OFF` as subproject): Build the `c-orm-cli` executable.
 - `C_ORM_BUILD_BENCHMARKS` (Default: `OFF`): Build benchmark suite (`tests/benchmarks/`).
 - `C_ORM_INSTALL` (Default: `ON` when top-level, `OFF` as subproject): Generate install, `pkg-config`, and packaging targets.
-- `C_ORM_FORCE_FETCH_MASTER` (Default: `OFF`): Force fetching latest `master` of upstream dependencies from GitHub via `FetchContent` instead of resolving local `../<project>` checkouts first (`../c-str-span`, `../c89stringutils`, `../c-fs`).
+- `C_ORM_FORCE_FETCH_MASTER` (Default: `OFF`): Force fetching latest `master` of upstream dependencies from GitHub via `FetchContent` instead of resolving local `../<project>` checkouts first (`../c-str-span`, `../c89stringutils`, `../c-fs`, `../greatest`).
 
 ## Supported Compilers & Platforms
 

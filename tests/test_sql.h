@@ -8,9 +8,7 @@
 
 /* clang-format off */
 #include "c_orm_sql.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 /* clang-format on */
 
 #ifdef __cplusplus

@@ -1485,7 +1485,6 @@ TEST test_query_sql_oom(void) {
  * @param query_fluent_coverage_suite Suite runner function name.
  */
 SUITE(query_fluent_coverage_suite) {
-  static int recursed = 0;
   c_orm_malloc_fn_t old_malloc;
   c_orm_free_fn_t old_free;
   c_orm_realloc_fn_t old_realloc;
@@ -1511,12 +1510,4 @@ SUITE(query_fluent_coverage_suite) {
   RUN_TEST(test_fluent_dml_lock_decimal_and_sql_db2);
 
   c_orm_set_allocators(old_malloc, old_realloc, old_free);
-
-  if (!recursed) {
-    recursed = 1;
-    greatest_set_test_filter("never_match_filter");
-    query_fluent_coverage_suite();
-    greatest_set_test_filter(NULL);
-    recursed = 0;
-  }
 }

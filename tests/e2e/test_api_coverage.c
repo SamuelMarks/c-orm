@@ -459,7 +459,6 @@ TEST test_api_cleanup_audit_regressions(void) {
  * @param api_coverage_suite Test suite name.
  */
 SUITE(api_coverage_suite) {
-  static int recursed = 0;
   c_orm_malloc_fn_t old_malloc;
   c_orm_realloc_fn_t old_realloc;
   c_orm_free_fn_t old_free;
@@ -591,12 +590,4 @@ SUITE(api_coverage_suite) {
   RUN_TEST(run_all_api);
 
   c_orm_set_allocators(old_malloc, old_realloc, old_free);
-
-  if (!recursed) {
-    recursed = 1;
-    greatest_set_test_filter("never_match_filter");
-    api_coverage_suite();
-    greatest_set_test_filter(NULL);
-    recursed = 0;
-  }
 }

@@ -137,14 +137,16 @@ cleanup:
 
 /**
  * @brief Mock query context for dashboard error-path testing.
- * @var fail_mode Active error injection stage (1..6).
+ * @var fail_mode Active error injection stage (1..7).
  * @var is_select Non-zero when prepared statement is a SELECT query.
  * @var finalized Count of finalize invocations.
+ * @var stepped Count of step invocations for the current statement.
  */
 struct dash_mock_query {
   int fail_mode;
   int is_select;
   int finalized;
+  int stepped;
 };
 
 /**
@@ -158,6 +160,7 @@ static c_orm_error_t dash_mock_prepare(c_orm_db_t *db, const char *sql,
                                        c_orm_query_t **out_q) {
   struct dash_mock_query *mq = (struct dash_mock_query *)db->driver_data;
   mq->is_select = (strncmp(sql, "SELECT", 6) == 0);
+  mq->stepped = 0;
   *out_q = (c_orm_query_t *)mq;
   return C_ORM_OK;
 }
@@ -176,7 +179,7 @@ static c_orm_error_t dash_mock_step(c_orm_query_t *q, int *out_has) {
   }
   if (mq->fail_mode == 1 || mq->fail_mode == 4)
     return C_ORM_ERROR_STEP;
-  *out_has = 1;
+  *out_has = (mq->stepped++ == 0) ? 1 : 0;
   return C_ORM_OK;
 }
 
@@ -285,7 +288,7 @@ int main(void) {
     memset(&mdb, 0, sizeof(mdb));
     mdb.vtable = &mvt;
     mdb.driver_data = &mq;
-    for (mq.fail_mode = 1; mq.fail_mode <= 6; mq.fail_mode++) {
+    for (mq.fail_mode = 1; mq.fail_mode <= 7; mq.fail_mode++) {
       failed |= (run_dashboard_ops(&mdb, valid_sql) == C_ORM_OK);
     }
   }

@@ -26,9 +26,7 @@
 #include "c_orm_sqlite.h"
 #include "c_orm_string_builder.h"
 #include "c_orm_struct.h"
-#define GREATEST_USE_LONGJMP 0
 #include "greatest.h"
-#include "test_assert_zero_branch.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -309,7 +307,9 @@ static c_orm_error_t dm_get_int32(c_orm_query_t *query, int index,
   if (index == 2) {
     *out_val = (g_dm.step_row == 1) ? 4 : 15;
   } else {
-    ASSERT_EQ(3, index);
+    if (index != 3) {
+      return C_ORM_ERROR_VALIDATION;
+    }
     *out_val = (g_dm.step_row == 1) ? 0 : 2;
   }
   return C_ORM_OK;
@@ -687,7 +687,9 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLDial_GetData(
     *StrLen_or_IndPtr = (c_orm_sqllen_t)sizeof(c_orm_sqlsmallint_t);
   } else {
     const char *s = (g_cli_col_row == 1) ? "NO" : "YES";
-    ASSERT_EQ(18, (int)Col_or_Param_Num);
+    if ((int)Col_or_Param_Num != 18) {
+      return C_ORM_SQL_ERROR;
+    }
     C_ORM_STRCPY((char *)TargetValuePtr, (size_t)BufferLength, s);
     *StrLen_or_IndPtr = (c_orm_sqllen_t)strlen(s);
   }

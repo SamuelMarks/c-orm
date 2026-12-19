@@ -16,9 +16,7 @@ extern "C" {
 #include "c_orm_sqlite.h"
 #include "c_orm_codegen.h"
 #include "c_orm_fs.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -979,7 +977,6 @@ TEST test_driver_url_and_query_parsers(void) {
  * @param db_stubs_suite Suite runner function name.
  */
 SUITE(db_stubs_suite) {
-  static int recursed = 0;
 #ifndef __EMSCRIPTEN__
   RUN_TEST(test_postgres_stubs_edge_cases);
   RUN_TEST(test_mysql_stubs_edge_cases);
@@ -991,13 +988,6 @@ SUITE(db_stubs_suite) {
 #endif
   RUN_TEST(test_modality_coverage);
   RUN_TEST(test_driver_url_and_query_parsers);
-  if (!recursed) {
-    recursed = 1;
-    greatest_set_test_filter("never_match_filter");
-    db_stubs_suite();
-    greatest_set_test_filter(NULL);
-    recursed = 0;
-  }
 }
 
 #ifdef __cplusplus

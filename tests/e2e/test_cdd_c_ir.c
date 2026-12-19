@@ -6,7 +6,6 @@
 /* clang-format off */
 #include "cdd_c_ir.h"
 #include "c_orm_safe_crt.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
 #include <errno.h>
 #include <stdio.h>
@@ -14,7 +13,6 @@
 #include <string.h>
 
 #include "test_cdd_c_ir_oom.h"
-#include "test_assert_zero_branch.h"
 /* clang-format on */
 
 /**

@@ -30,11 +30,21 @@ endif()
 
 if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Windows" AND NOT CMAKE_SYSTEM_NAME STREQUAL "DOS")
     if(NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET OR "${CMAKE_OSX_DEPLOYMENT_TARGET}" STREQUAL "")
-        if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+        set(_c_orm_host_arch "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+        if("${_c_orm_host_arch}" STREQUAL "")
+            execute_process(
+                COMMAND uname -m
+                OUTPUT_VARIABLE _c_orm_host_arch
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET
+            )
+        endif()
+        if(_c_orm_host_arch MATCHES "arm64|aarch64")
             set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS deployment version")
         else()
             set(CMAKE_OSX_DEPLOYMENT_TARGET "10.10" CACHE STRING "Minimum OS X deployment version")
         endif()
+        unset(_c_orm_host_arch)
     endif()
 endif()
 
@@ -521,7 +531,10 @@ function(c_orm_add_executable target_name)
     c_orm_configure_target("${target_name}")
     target_link_libraries("${target_name}" PRIVATE c-orm ${ARG_LIBS})
     if(ARG_GREATEST)
-        target_link_libraries("${target_name}" PRIVATE c_orm_greatest)
+        target_link_libraries("${target_name}" PRIVATE greatest::greatest)
+        if(NOT _C_ORM_IS_DOS)
+            target_compile_definitions("${target_name}" PRIVATE GREATEST_OOM_TRACK_SLOTS=4096)
+        endif()
     endif()
     if(ARG_INCLUDES)
         target_include_directories("${target_name}" PRIVATE ${ARG_INCLUDES})
@@ -678,17 +691,11 @@ c_orm_fetch_dep(c_str_span c_str_span "c-str-span" "https://github.com/SamuelMar
 c_orm_fetch_dep(c89stringutils c89stringutils "c89stringutils" "https://github.com/offscale/c89stringutils.git")
 c_orm_fetch_dep(cfs cfs "c-fs" "https://github.com/SamuelMarks/c-fs.git")
 
-if((C_ORM_BUILD_TESTS OR C_ORM_BUILD_BENCHMARKS) AND NOT TARGET c_orm_greatest)
-    FetchContent_Declare(
-        greatest
-        GIT_REPOSITORY https://github.com/SamuelMarks/greatest.git
-        GIT_TAG master
-        SOURCE_SUBDIR _c_orm_header_only_greatest
-    )
-    FetchContent_MakeAvailable(greatest)
-    add_library(c_orm_greatest INTERFACE)
-    target_include_directories(c_orm_greatest SYSTEM INTERFACE "$<BUILD_INTERFACE:${greatest_SOURCE_DIR}>")
-    target_compile_definitions(c_orm_greatest INTERFACE GREATEST_USE_TIME=0)
+if(C_ORM_BUILD_TESTS OR C_ORM_BUILD_BENCHMARKS)
+    c_orm_fetch_dep(greatest greatest "greatest" "https://github.com/SamuelMarks/greatest.git")
+    if(TARGET greatest AND NOT TARGET greatest::greatest)
+        add_library(greatest::greatest ALIAS greatest)
+    endif()
 endif()
 
 c_orm_fetch_dep(parson parson "" "https://github.com/SamuelMarks/parson.git" EXCLUDE_FROM_ALL)

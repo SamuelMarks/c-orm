@@ -7,7 +7,6 @@
 
 /* clang-format off */
 #include "c_orm_safe_crt.h"
-#define GREATEST_USE_TIME 0
 #include "Models.h"
 #include "c_orm_api.h"
 #include "c_orm_mysql.h"
@@ -24,8 +23,8 @@
 #endif
 #include <stdlib.h>
 #include <string.h>
-#include "test_greatest_coverage.h"
-#include "test_assert_zero_branch.h"
+#define GREATEST_IMPLEMENTATION
+#include "greatest.h"
 #if defined(_MSC_VER) && defined(_DEBUG)
 #include <crtdbg.h>
 #endif
@@ -1487,84 +1486,86 @@ SUITE(e2e_suite) {
 }
 
 /** @brief Arena and UUID test suite. */
-extern void arena_uuid_suite(void);
+SUITE_EXTERN(arena_uuid_suite);
 /** @brief AST builder test suite. */
-extern void ast_suite(void);
+SUITE_EXTERN(ast_suite);
 /** @brief API coverage test suite. */
-extern void api_coverage_suite(void);
+SUITE_EXTERN(api_coverage_suite);
 /** @brief Cache coverage test suite. */
-extern void cache_coverage_suite(void);
+SUITE_EXTERN(cache_coverage_suite);
 /** @brief CLI options test suite. */
-extern void cli_suite(void);
+SUITE_EXTERN(cli_suite);
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__) && !defined(__CYGWIN__)
 /** @brief CLI execution test suite. */
-extern void cli_exec_suite(void);
+SUITE_EXTERN(cli_exec_suite);
 #endif
 /** @brief Code generation coverage test suite. */
-extern void db_stubs_suite(void);
+SUITE_EXTERN(db_stubs_suite);
 /** @brief Inline macros test suite. */
-extern void inline_macros_suite(void);
+SUITE_EXTERN(inline_macros_suite);
 /** @brief OOM coverage test suite. */
-extern void oom_coverage_suite(void);
+SUITE_EXTERN(oom_coverage_suite);
 /** @brief Codegen coverage test suite. */
-extern void codegen_coverage_suite(void);
+SUITE_EXTERN(codegen_coverage_suite);
 /** @brief Query fluent coverage test suite. */
-extern void query_fluent_coverage_suite(void);
+SUITE_EXTERN(query_fluent_coverage_suite);
 /** @brief Migrations test suite. */
-extern void migrations_suite(void);
+SUITE_EXTERN(migrations_suite);
 /** @brief Relations test suite. */
-extern void relations_suite(void);
+SUITE_EXTERN(relations_suite);
 /** @brief Generic models test suite. */
-extern void generic_suite(void);
+SUITE_EXTERN(generic_suite);
 /** @brief Abstract struct test suite. */
-extern void abstract_struct_suite(void);
+SUITE_EXTERN(abstract_struct_suite);
 /** @brief CDD-C IR test suite. */
-extern void cdd_c_ir_suite(void);
+SUITE_EXTERN(cdd_c_ir_suite);
 /** @brief Query projection test suite. */
-extern void query_projection_suite(void);
+SUITE_EXTERN(query_projection_suite);
 /** @brief SQL builder test suite. */
-extern void sql_suite(void);
+SUITE_EXTERN(sql_suite);
 /** @brief C-to-SQL test suite. */
-extern void c_to_sql_suite(void);
+SUITE_EXTERN(c_to_sql_suite);
 /** @brief SQL-to-C test suite. */
-extern void sql_to_c_suite(void);
+SUITE_EXTERN(sql_to_c_suite);
 /** @brief Hydrate router test suite. */
-extern void hydrate_router_suite(void);
+SUITE_EXTERN(hydrate_router_suite);
 /** @brief Migration runner test suite. */
-extern void migration_suite(void);
+SUITE_EXTERN(migration_suite);
 /** @brief In-memory driver test suite. */
-extern void memory_driver_suite(void);
+SUITE_EXTERN(memory_driver_suite);
 /** @brief Query builder coverage test suite. */
-extern void query_builder_coverage_suite(void);
+SUITE_EXTERN(query_builder_coverage_suite);
 /** @brief ORM generator test suite. */
-extern void orm_gen_suite(void);
+SUITE_EXTERN(orm_gen_suite);
 /** @brief SQLite driver test suite. */
-extern void sqlite_driver_suite(void);
+SUITE_EXTERN(sqlite_driver_suite);
 /** @brief String builder test suite. */
-extern void string_builder_suite(void);
+SUITE_EXTERN(string_builder_suite);
 /** @brief SQL parser test suite. */
-extern void sql_parser_suite(void);
+SUITE_EXTERN(sql_parser_suite);
 /** @brief OAuth2 authentication test suite. */
-extern void oauth2_suite(void);
+SUITE_EXTERN(oauth2_suite);
 /** @brief Generated models coverage test suite. */
-extern void models_coverage_suite(void);
+SUITE_EXTERN(models_coverage_suite);
 /** @brief Fixed-point decimal and COBOL numeric wire test suite. */
-extern void decimal_cobol_suite(void);
+SUITE_EXTERN(decimal_cobol_suite);
 /** @brief EBCDIC codepage and UTF-16 GRAPHIC transcoder test suite. */
-extern void ebcdic_suite(void);
+SUITE_EXTERN(ebcdic_suite);
 /** @brief Generic ODBC driver and dynamic loader test suite. */
-extern void odbc_driver_suite(void);
+SUITE_EXTERN(odbc_driver_suite);
 /** @brief IBM Db2 CLI/ODBC driver test suite. */
-extern void db2_driver_suite(void);
+SUITE_EXTERN(db2_driver_suite);
 /** @brief IBM Db2 and Generic ODBC SQL dialect test suite. */
-extern void db2_dialect_suite(void);
+SUITE_EXTERN(db2_dialect_suite);
 /** @brief Bidirectional COBOL Copybook parser, wire serializer, and codegen
  * suite. */
-extern void copybook_suite(void);
+SUITE_EXTERN(copybook_suite);
 /** @brief Connection pool and optimistic concurrency test suite. */
-extern void pool_optimistic_suite(void);
+SUITE_EXTERN(pool_optimistic_suite);
 /** @brief Cross-platform `c-fs` filesystem utilities test suite. */
-extern void fs_suite(void);
+SUITE_EXTERN(fs_suite);
+/** @brief GCC short-circuit and OOM branch coverage test suite. */
+SUITE_EXTERN(gcc_branch_coverage_suite);
 
 /**
  * @brief Orchestrates execution of all individual test suites.
@@ -1590,6 +1591,7 @@ static void run_all_suites(void) {
   RUN_SUITE(db_stubs_suite);
   RUN_SUITE(inline_macros_suite);
   RUN_SUITE(oom_coverage_suite);
+  RUN_SUITE(gcc_branch_coverage_suite);
   RUN_SUITE(codegen_coverage_suite);
   RUN_SUITE(query_fluent_coverage_suite);
   RUN_SUITE(migrations_suite);
@@ -1642,14 +1644,18 @@ static c_orm_error_t emscripten_test_callback(c_orm_error_t err) {
   }
 #endif
 #endif
-  test_greatest_internals_coverage();
   GREATEST_MAIN_BEGIN();
   run_all_suites();
 
   /* Manual exit because we are in an async callback */
   {
-    int ret =
-        (greatest_info.failed > 0U || GREATEST_FAILURE_ABORT() != 0) ? 1 : 0;
+    int all_ok = 0;
+    greatest_err_t pr_rc = greatest_print_report();
+    greatest_err_t ap_rc = greatest_all_passed(&all_ok);
+    int ret = (pr_rc == GREATEST_ERR_SUCCESS && ap_rc == GREATEST_ERR_SUCCESS &&
+               all_ok != 0)
+                  ? 0
+                  : 1;
     exit(ret);
   }
 }
@@ -1702,7 +1708,6 @@ int main(int argc, char **argv) {
   }
 #endif
 #endif
-  test_greatest_internals_coverage();
   GREATEST_MAIN_BEGIN();
   run_all_suites();
   GREATEST_MAIN_END();

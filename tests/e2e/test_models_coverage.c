@@ -11,9 +11,7 @@ extern "C" {
 /* clang-format off */
 #include "Models.h"
 #include "c_orm_api.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 /* clang-format on */
 
 /** @brief Global flag to activate mock out-of-memory errors for model tests. */
@@ -484,20 +482,21 @@ TEST test_mock_allocators(void) {
 
 /**
  * @brief Test suite runner for generated model coverage.
- * @param models_coverage_suite Suite runner function name.
- * @return GREATEST suite result.
  */
 SUITE(models_coverage_suite) {
   c_orm_malloc_fn_t old_malloc = c_orm_malloc;
-  ASSERT_EQ(C_ORM_OK,
-            c_orm_set_allocators(e2e_mock_malloc, c_orm_realloc, c_orm_free));
+  if (c_orm_set_allocators(e2e_mock_malloc, c_orm_realloc, c_orm_free) !=
+      C_ORM_OK) {
+    SUITE_FAIL(GREATEST_ERR_FAILURE);
+  }
 
   RUN_TEST(test_users_models);
   RUN_TEST(test_posts_models);
   RUN_TEST(test_oauth2_models);
   RUN_TEST(test_mock_allocators);
-  ASSERT_EQ(C_ORM_OK,
-            c_orm_set_allocators(old_malloc, c_orm_realloc, c_orm_free));
+  if (c_orm_set_allocators(old_malloc, c_orm_realloc, c_orm_free) != C_ORM_OK) {
+    SUITE_FAIL(GREATEST_ERR_FAILURE);
+  }
 }
 
 #ifdef __cplusplus

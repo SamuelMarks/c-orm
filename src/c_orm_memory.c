@@ -43,8 +43,8 @@ c_orm_error_t c_orm_mem_mem_cell_free(mem_cell_t *cell) {
  * @param out_clone Output pointer receiving allocated copy.
  * @return C_ORM_OK on success, or C_ORM_ERROR_MEMORY on OOM.
  */
-c_orm_error_t c_orm_mem_clone_mem_cell(const mem_cell_t *src,
-                                       mem_cell_t **out_clone) {
+C_ORM_EXPORT c_orm_error_t c_orm_mem_clone_mem_cell(const mem_cell_t *src,
+                                                    mem_cell_t **out_clone) {
   mem_cell_t *dst = NULL;
   c_orm_error_t rc;
   *out_clone = NULL;
@@ -661,8 +661,8 @@ static int mem_cmp_decimals(const c_orm_decimal_t *a,
  * @param out_ord Output ordering sign (`< 0`, `0`, `> 0`).
  * @return 1 if comparable, or 0 otherwise.
  */
-int c_orm_mem_mem_cmp_cells(const mem_cell_t *a, const mem_cell_t *b,
-                            int *out_ord) {
+C_ORM_EXPORT int c_orm_mem_mem_cmp_cells(const mem_cell_t *a,
+                                         const mem_cell_t *b, int *out_ord) {
   int a_null = (!a || a->type == MEM_VAL_NULL);
   int b_null = (!b || b->type == MEM_VAL_NULL);
 

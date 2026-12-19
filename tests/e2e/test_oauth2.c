@@ -18,9 +18,7 @@ extern "C" {
 #include "c_orm_sqlite.h"
 #include "c_orm_postgres.h"
 #include "c_orm_mysql.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1762,7 +1760,6 @@ TEST test_oauth2_mock_driver_coverage(void) {
  * @param oauth2_suite Suite runner function name.
  */
 SUITE(oauth2_suite) {
-  static int recursed = 0;
   c_orm_malloc_fn_t old_malloc;
   c_orm_free_fn_t old_free;
 
@@ -1788,14 +1785,6 @@ SUITE(oauth2_suite) {
   RUN_TEST(test_oauth2_mock_driver_coverage);
 
   c_orm_set_allocators(old_malloc, c_orm_realloc, old_free);
-
-  if (!recursed) {
-    recursed = 1;
-    greatest_set_test_filter("never_match_filter");
-    oauth2_suite();
-    greatest_set_test_filter(NULL);
-    recursed = 0;
-  }
 }
 
 #ifdef __cplusplus

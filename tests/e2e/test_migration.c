@@ -14,9 +14,7 @@ extern "C" {
 #include "functions/parse/fs.h"
 #include "migration.h"
 #include "migration_runner.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>

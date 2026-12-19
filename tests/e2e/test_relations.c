@@ -14,9 +14,7 @@ extern "C" {
 #include "c_orm_struct.h"
 #include "c_orm_sqlite.h"
 #include "c_orm_query_builder.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1522,7 +1520,6 @@ TEST test_c_orm_relation_advanced_features(void) {
  * @param relations_suite Suite runner function name.
  */
 SUITE(relations_suite) {
-  static int recursed = 0;
   RUN_TEST(test_c_orm_lazy_load_relations);
   RUN_TEST(test_c_orm_eager_load_relations);
   RUN_TEST(test_c_orm_nested_insert_relations);
@@ -1534,13 +1531,6 @@ SUITE(relations_suite) {
   RUN_TEST(test_c_orm_deeply_nested_eager_loads);
   RUN_TEST(test_c_orm_self_referencing_tree);
   RUN_TEST(test_c_orm_relation_advanced_features);
-  if (!recursed) {
-    recursed = 1;
-    greatest_set_test_filter("never_match_filter");
-    relations_suite();
-    greatest_set_test_filter(NULL);
-    recursed = 0;
-  }
 }
 
 #if defined(__clang__) || defined(__GNUC__)

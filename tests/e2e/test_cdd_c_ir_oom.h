@@ -8,7 +8,7 @@
 
 /* clang-format off */
 #include "c_orm_meta.h"
-#include "test_assert_zero_branch.h"
+#include "greatest.h"
 /* clang-format on */
 
 #ifdef __cplusplus

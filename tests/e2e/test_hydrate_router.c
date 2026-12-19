@@ -10,9 +10,7 @@ extern "C" {
 /* clang-format off */
 #include "c_orm_safe_crt.h"
 #include "hydrate_router.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>

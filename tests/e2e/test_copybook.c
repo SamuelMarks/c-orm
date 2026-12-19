@@ -141,7 +141,10 @@ c_orm_error_t test_cpy_cpy_oom_free(void *ptr) {
  */
 c_orm_error_t test_cpy_cpy_test_write_file(const char *path, const char *text) {
   FILE *fp = NULL;
-  ASSERT_EQ(C_ORM_OK, C_ORM_FOPEN(&fp, path, "wb"));
+  c_orm_error_t rc = C_ORM_FOPEN(&fp, path, "wb");
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
   fputs(text, fp);
   fclose(fp);
   return C_ORM_OK;
@@ -158,12 +161,22 @@ static c_orm_error_t cpy_test_read_file(const char *path, char **out_str) {
   long sz;
   char *buf = NULL;
   size_t n;
-  ASSERT_EQ(C_ORM_OK, C_ORM_FOPEN(&fp, path, "rb"));
+  c_orm_error_t rc = C_ORM_FOPEN(&fp, path, "rb");
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
   fseek(fp, 0, SEEK_END);
   sz = ftell(fp);
   fseek(fp, 0, SEEK_SET);
-  ASSERT(sz >= 0);
-  ASSERT_EQ(C_ORM_OK, c_orm_system_malloc((size_t)sz + 1, (void **)&buf));
+  if (sz < 0) {
+    fclose(fp);
+    return C_ORM_ERROR_IO;
+  }
+  rc = c_orm_system_malloc((size_t)sz + 1, (void **)&buf);
+  if (rc != C_ORM_OK) {
+    fclose(fp);
+    return rc;
+  }
   n = fread(buf, 1, (size_t)sz, fp);
   fclose(fp);
   buf[n] = '\0';
@@ -187,7 +200,9 @@ c_orm_error_t test_cpy_cpy_join_lines(const char *const *lines, size_t count,
   out_buf[0] = '\0';
   for (i = 0; i < count; ++i) {
     size_t l = strlen(lines[i]);
-    ASSERT(pos + l + 1 <= out_cap);
+    if (pos + l + 1 > out_cap) {
+      return C_ORM_ERROR_OVERFLOW;
+    }
     memcpy(out_buf + pos, lines[i], l);
     pos += l;
     out_buf[pos] = '\0';

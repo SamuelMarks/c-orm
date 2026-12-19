@@ -9,9 +9,7 @@ extern "C" {
 
 /* clang-format off */
 #include "c_orm_safe_crt.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include "openapi/parse/openapi.h"
 #include "c_orm_fs.h"
 #include "orm_gen.h"

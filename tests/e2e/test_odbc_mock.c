@@ -65,20 +65,17 @@ c_orm_sqlreturn_t C_ORM_SQL_API test_odbc_SQLMock_AllocHandle(
   int fail = 0;
   (void)InputHandle;
   if (HandleType == C_ORM_SQL_HANDLE_ENV) {
-    ASSERT_EQ(C_ORM_OK, should_fail("AllocEnv", &fail));
-    if (fail) {
+    if (should_fail("AllocEnv", &fail) != C_ORM_OK || fail) {
       return C_ORM_SQL_ERROR;
     }
     *OutputHandlePtr = &g_dummy_env;
   } else if (HandleType == C_ORM_SQL_HANDLE_DBC) {
-    ASSERT_EQ(C_ORM_OK, should_fail("AllocDbc", &fail));
-    if (fail) {
+    if (should_fail("AllocDbc", &fail) != C_ORM_OK || fail) {
       return C_ORM_SQL_ERROR;
     }
     *OutputHandlePtr = &test_odbc_g_dummy_dbc;
   } else {
-    ASSERT_EQ(C_ORM_OK, should_fail("AllocStmt", &fail));
-    if (fail) {
+    if (should_fail("AllocStmt", &fail) != C_ORM_OK || fail) {
       return C_ORM_SQL_ERROR;
     }
     *OutputHandlePtr = &g_dummy_stmt;
@@ -115,8 +112,10 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLMock_SetEnvAttr(
   (void)Attribute;
   (void)ValuePtr;
   (void)StringLength;
-  ASSERT_EQ(C_ORM_OK, should_fail("SetEnvAttr", &fail));
-  return fail ? C_ORM_SQL_ERROR : C_ORM_SQL_SUCCESS;
+  if (should_fail("SetEnvAttr", &fail) != C_ORM_OK || fail) {
+    return C_ORM_SQL_ERROR;
+  }
+  return C_ORM_SQL_SUCCESS;
 }
 
 /**
@@ -133,8 +132,7 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLMock_SetConnectAttr(
   int fail = 0;
   (void)ConnectionHandle;
   (void)StringLength;
-  ASSERT_EQ(C_ORM_OK, should_fail("SetConnectAttr", &fail));
-  if (fail) {
+  if (should_fail("SetConnectAttr", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
   if (Attribute == C_ORM_SQL_ATTR_AUTOCOMMIT) {
@@ -142,7 +140,9 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLMock_SetConnectAttr(
   } else if (Attribute == C_ORM_SQL_ATTR_TXN_ISOLATION) {
     test_odbc_g_mock.isolation_mask = (unsigned long)(size_t)ValuePtr;
   } else {
-    ASSERT_EQ((int)C_ORM_SQL_ATTR_LOGIN_TIMEOUT, (int)Attribute);
+    if ((int)Attribute != (int)C_ORM_SQL_ATTR_LOGIN_TIMEOUT) {
+      return C_ORM_SQL_ERROR;
+    }
     test_odbc_g_mock.login_timeout = (unsigned long)(size_t)ValuePtr;
   }
   return C_ORM_SQL_SUCCESS;
@@ -174,8 +174,7 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLMock_DriverConnect(
   (void)BufferLength;
   (void)StringLength2Ptr;
   (void)DriverCompletion;
-  ASSERT_EQ(C_ORM_OK, should_fail("DriverConnect", &fail));
-  if (fail) {
+  if (should_fail("DriverConnect", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
   C_ORM_STRCPY(test_odbc_g_mock.last_conn_str,
@@ -211,8 +210,7 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLMock_DriverConnectW(
   (void)BufferLength;
   (void)StringLength2Ptr;
   (void)DriverCompletion;
-  ASSERT_EQ(C_ORM_OK, should_fail("DriverConnectW", &fail));
-  if (fail) {
+  if (should_fail("DriverConnectW", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
   while (InConnectionString[units] != 0) {
@@ -276,8 +274,7 @@ SQLMock_EndTran(c_orm_sqlsmallint_t HandleType, c_orm_sqlhandle_t Handle,
   int fail = 0;
   (void)HandleType;
   (void)Handle;
-  ASSERT_EQ(C_ORM_OK, should_fail("EndTran", &fail));
-  if (fail) {
+  if (should_fail("EndTran", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
   if (CompletionType == C_ORM_SQL_COMMIT) {
@@ -302,8 +299,7 @@ c_orm_sqlreturn_t C_ORM_SQL_API test_odbc_SQLMock_SetStmtAttr(
   int fail = 0;
   (void)StatementHandle;
   (void)StringLength;
-  ASSERT_EQ(C_ORM_OK, should_fail("SetStmtAttr", &fail));
-  if (fail) {
+  if (should_fail("SetStmtAttr", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
   if (Attribute == C_ORM_SQL_ATTR_PARAMSET_SIZE) {
@@ -330,8 +326,7 @@ SQLMock_Prepare(c_orm_sqlhstmt_t StatementHandle,
   int fail = 0;
   (void)StatementHandle;
   (void)TextLength;
-  ASSERT_EQ(C_ORM_OK, should_fail("Prepare", &fail));
-  if (fail) {
+  if (should_fail("Prepare", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
   C_ORM_STRCPY(test_odbc_g_mock.last_sql, sizeof(test_odbc_g_mock.last_sql),
@@ -360,8 +355,7 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLMock_PrepareW(
   size_t units = 0;
   (void)StatementHandle;
   (void)TextLength;
-  ASSERT_EQ(C_ORM_OK, should_fail("PrepareW", &fail));
-  if (fail) {
+  if (should_fail("PrepareW", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
   while (StatementText[units] != 0) {
@@ -396,11 +390,12 @@ SQLMock_Execute(c_orm_sqlhstmt_t StatementHandle) {
     usleep(2500);
 #endif
   }
-  ASSERT_EQ(C_ORM_OK, should_fail("Execute", &fail));
-  if (fail) {
+  if (should_fail("Execute", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
-  ASSERT_EQ(C_ORM_OK, should_fail("ExecuteNoData", &nodata));
+  if (should_fail("ExecuteNoData", &nodata) != C_ORM_OK) {
+    return C_ORM_SQL_ERROR;
+  }
   test_odbc_g_mock.exec_count++;
   test_odbc_g_mock.cur_row = 0;
   memset(test_odbc_g_mock.stream_offset, 0,
@@ -437,8 +432,7 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLMock_BindParameter(
   if (ValueType == C_ORM_SQL_C_NUMERIC && test_odbc_g_mock.reject_c_numeric) {
     return C_ORM_SQL_ERROR;
   }
-  ASSERT_EQ(C_ORM_OK, should_fail("BindParameter", &fail));
-  if (fail) {
+  if (should_fail("BindParameter", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
   if (ParameterNumber < 16) {
@@ -463,8 +457,7 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLMock_NumResultCols(
     c_orm_sqlhstmt_t StatementHandle, c_orm_sqlsmallint_t *ColumnCountPtr) {
   int fail = 0;
   (void)StatementHandle;
-  ASSERT_EQ(C_ORM_OK, should_fail("NumResultCols", &fail));
-  if (fail) {
+  if (should_fail("NumResultCols", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
   if (test_odbc_g_mock.result_mode == 1) {
@@ -511,8 +504,7 @@ c_orm_sqlreturn_t C_ORM_SQL_API test_odbc_SQLMock_DescribeCol(
   int fail = 0;
 
   (void)StatementHandle;
-  ASSERT_EQ(C_ORM_OK, should_fail("DescribeCol", &fail));
-  if (fail) {
+  if (should_fail("DescribeCol", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
   *ColumnSizePtr = 255;
@@ -564,15 +556,15 @@ c_orm_sqlreturn_t C_ORM_SQL_API test_odbc_SQLMock_DescribeColW(
   c_orm_sqlsmallint_t alen = 0;
   size_t units = 0;
   int fail = 0;
-  ASSERT_EQ(C_ORM_OK, should_fail("DescribeColW", &fail));
-  if (fail) {
+  if (should_fail("DescribeColW", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
-  ASSERT_EQ(C_ORM_SQL_SUCCESS,
-            test_odbc_SQLMock_DescribeCol(StatementHandle, ColumnNumber, aname,
-                                          (c_orm_sqlsmallint_t)sizeof(aname),
-                                          &alen, DataTypePtr, ColumnSizePtr,
-                                          DecimalDigitsPtr, NullablePtr));
+  if (test_odbc_SQLMock_DescribeCol(
+          StatementHandle, ColumnNumber, aname,
+          (c_orm_sqlsmallint_t)sizeof(aname), &alen, DataTypePtr, ColumnSizePtr,
+          DecimalDigitsPtr, NullablePtr) != C_ORM_SQL_SUCCESS) {
+    return C_ORM_SQL_ERROR;
+  }
   c_orm_utf8_to_utf16((const char *)aname, (size_t)alen, 0, ColumnName,
                       (size_t)BufferLength, &units);
   if (test_odbc_g_mock.bad_wide_mode == 3) {
@@ -592,8 +584,7 @@ static c_orm_sqlreturn_t C_ORM_SQL_API
 SQLMock_Fetch(c_orm_sqlhstmt_t StatementHandle) {
   int fail = 0;
   (void)StatementHandle;
-  ASSERT_EQ(C_ORM_OK, should_fail("Fetch", &fail));
-  if (fail) {
+  if (should_fail("Fetch", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
   memset(test_odbc_g_mock.stream_offset, 0,
@@ -622,8 +613,7 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLMock_GetData(
     c_orm_sqllen_t BufferLength, c_orm_sqllen_t *StrLen_or_IndPtr) {
   int fail = 0;
   (void)StatementHandle;
-  ASSERT_EQ(C_ORM_OK, should_fail("GetData", &fail));
-  if (fail) {
+  if (should_fail("GetData", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
   if (test_odbc_g_mock.getdata_fail_after > 0) {
@@ -695,7 +685,9 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLMock_GetData(
     }
     {
       const char *ns = (test_odbc_g_mock.cur_row % 2 == 0) ? "NO" : "YES";
-      ASSERT_EQ(18, (int)Col_or_Param_Num);
+      if ((int)Col_or_Param_Num != 18) {
+        return C_ORM_SQL_ERROR;
+      }
       C_ORM_STRCPY((char *)TargetValuePtr, (size_t)BufferLength, ns);
       *StrLen_or_IndPtr = (c_orm_sqllen_t)strlen(ns);
       return C_ORM_SQL_SUCCESS;
@@ -724,7 +716,9 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLMock_GetData(
       }
       {
         c_orm_decimal_t d;
-        ASSERT_STR_EQ("NUM_BIG", test_odbc_g_mock.custom_str);
+        if (strcmp("NUM_BIG", test_odbc_g_mock.custom_str) != 0) {
+          return C_ORM_SQL_ERROR;
+        }
         c_orm_decimal_from_str("999999999999999999999999999999", &d);
         c_orm_decimal_to_odbc_numeric(&d, ns->val, &ns->precision, &ns->scale,
                                       &ns->sign);
@@ -893,10 +887,13 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLMock_GetData(
         if (test_odbc_g_mock.reject_c_numeric) {
           return C_ORM_SQL_ERROR;
         }
-        ASSERT_EQ(C_ORM_OK, c_orm_decimal_from_str("-123456789.75", &d));
-        ASSERT_EQ(C_ORM_OK,
-                  c_orm_decimal_to_odbc_numeric(&d, ns->val, &ns->precision,
-                                                &ns->scale, &ns->sign));
+        if (c_orm_decimal_from_str("-123456789.75", &d) != C_ORM_OK) {
+          return C_ORM_SQL_ERROR;
+        }
+        if (c_orm_decimal_to_odbc_numeric(&d, ns->val, &ns->precision,
+                                          &ns->scale, &ns->sign) != C_ORM_OK) {
+          return C_ORM_SQL_ERROR;
+        }
         *StrLen_or_IndPtr = (c_orm_sqllen_t)sizeof(*ns);
         return C_ORM_SQL_SUCCESS;
       }
@@ -911,13 +908,17 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLMock_GetData(
       *StrLen_or_IndPtr = 5;
       return C_ORM_SQL_SUCCESS;
     }
-    ASSERT_EQ(7, (int)Col_or_Param_Num);
+    if ((int)Col_or_Param_Num != 7) {
+      return C_ORM_SQL_ERROR;
+    }
     *StrLen_or_IndPtr = C_ORM_SQL_NULL_DATA;
     return C_ORM_SQL_SUCCESS;
   }
 
   /* Mode 2: >64KB multi-chunk streaming CLOB, BLOB (SQL_NO_TOTAL), and WCHAR */
-  ASSERT_EQ(2, test_odbc_g_mock.result_mode);
+  if (test_odbc_g_mock.result_mode != 2) {
+    return C_ORM_SQL_ERROR;
+  }
   if (Col_or_Param_Num == 1) {
     size_t total = sizeof(test_odbc_g_large_clob) - 1U;
     size_t off = test_odbc_g_mock.stream_offset[1];
@@ -959,7 +960,9 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLMock_GetData(
     size_t rem_u = total_u - off_u;
     size_t cap_u = ((size_t)BufferLength / sizeof(c_orm_sqlwchar_t)) - 1U;
     size_t k;
-    ASSERT_EQ(3, (int)Col_or_Param_Num);
+    if ((int)Col_or_Param_Num != 3) {
+      return C_ORM_SQL_ERROR;
+    }
     for (k = 0; k < total_u; k++) {
       full_w[k] = (c_orm_sqlwchar_t)('Z' - (k % 20U));
     }
@@ -1111,8 +1114,7 @@ c_orm_sqlreturn_t C_ORM_SQL_API test_odbc_SQLMock_Columns(
   (void)NameLength3;
   (void)ColumnName;
   (void)NameLength4;
-  ASSERT_EQ(C_ORM_OK, should_fail("Columns", &fail));
-  if (fail) {
+  if (should_fail("Columns", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
   test_odbc_g_mock.result_mode = 5;
@@ -1150,8 +1152,7 @@ c_orm_sqlreturn_t C_ORM_SQL_API test_odbc_SQLMock_Tables(
   (void)NameLength3;
   (void)TableType;
   (void)NameLength4;
-  ASSERT_EQ(C_ORM_OK, should_fail("Tables", &fail));
-  if (fail) {
+  if (should_fail("Tables", &fail) != C_ORM_OK || fail) {
     return C_ORM_SQL_ERROR;
   }
   test_odbc_g_mock.result_mode = 3;

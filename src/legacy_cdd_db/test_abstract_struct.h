@@ -14,12 +14,10 @@
 #include "cdd_c_orm_meta.h"
 #include "c_cdd/json_dom.h"
 #include <errno.h>
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
 #include <time.h>
 
 #include "test_abstract_struct_oom.h"
-#include "test_assert_zero_branch.h"
 /* clang-format on */
 
 #ifdef __cplusplus

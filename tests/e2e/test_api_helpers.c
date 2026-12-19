@@ -125,6 +125,7 @@ int test_api_tracked_count = 0;
  */
 c_orm_error_t test_api_mock_malloc_fail(size_t size, void **out_ptr) {
   void *ptr;
+  c_orm_error_t rc;
   if (test_api_g_malloc_fail) {
     if (test_api_g_malloc_target == test_api_g_malloc_count++) {
       *out_ptr = NULL;
@@ -132,7 +133,10 @@ c_orm_error_t test_api_mock_malloc_fail(size_t size, void **out_ptr) {
     }
   }
   ptr = NULL;
-  ASSERT_EQ(C_ORM_OK, c_orm_default_malloc(size, &ptr));
+  rc = c_orm_default_malloc(size, &ptr);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
   tracked_allocs[test_api_tracked_count++] = ptr;
   *out_ptr = ptr;
   return C_ORM_OK;
@@ -150,6 +154,7 @@ c_orm_error_t test_api_mock_realloc_fail(void *ptr, size_t size,
                                          void **out_ptr) {
   void *new_ptr;
   int i;
+  c_orm_error_t rc;
   if (test_api_g_malloc_fail) {
     if (test_api_g_malloc_target == test_api_g_malloc_count++) {
       *out_ptr = NULL;
@@ -157,7 +162,10 @@ c_orm_error_t test_api_mock_realloc_fail(void *ptr, size_t size,
     }
   }
   new_ptr = NULL;
-  ASSERT_EQ(C_ORM_OK, c_orm_default_realloc(ptr, size, &new_ptr));
+  rc = c_orm_default_realloc(ptr, size, &new_ptr);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
   for (i = 0; i < test_api_tracked_count; i++) {
     if (tracked_allocs[i] == ptr) {
       tracked_allocs[i] = new_ptr;

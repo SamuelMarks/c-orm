@@ -13,9 +13,7 @@ extern "C" {
 #include "c_orm_decimal.h"
 #include "c_orm_sqlite.h"
 #include "c_orm_api.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>

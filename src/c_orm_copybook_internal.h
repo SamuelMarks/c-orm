@@ -162,6 +162,22 @@ NO_DISCARD c_orm_error_t c_orm_cpy_lex_source(const char *src,
 NO_DISCARD c_orm_error_t c_orm_cpy_analyze_pic(const char *pic,
                                                c_orm_cobol_field_t *field);
 
+/**
+ * @brief Determines whether an elementary COBOL field maps to a fixed-point
+ * decimal (`c_orm_decimal_t`).
+ * @param f COBOL field descriptor.
+ * @return 1 if decimal representation is required, else 0.
+ */
+int c_orm_cpy_calc_is_decimal(const c_orm_cobol_field_t *f);
+
+/**
+ * @brief Determines whether an elementary COBOL field maps to national/DBCS
+ * graphic storage (`PIC G`/`N` or `USAGE DISPLAY-1`).
+ * @param f COBOL field descriptor.
+ * @return 1 if national/graphic representation, else 0.
+ */
+int c_orm_cpy_calc_is_national(const c_orm_cobol_field_t *f);
+
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */

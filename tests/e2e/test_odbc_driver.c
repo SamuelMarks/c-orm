@@ -37,7 +37,9 @@ static c_orm_error_t mock_sym_resolver(void *handle, const char *symbol_name,
  */
 static c_orm_error_t slow_log_cb(const char *msg, void *user_data) {
   int *cnt = (int *)user_data;
-  ASSERT(strstr(msg, "SLOW QUERY") != NULL);
+  if (strstr(msg, "SLOW QUERY") == NULL) {
+    return C_ORM_ERROR_VALIDATION;
+  }
   (*cnt)++;
   return C_ORM_OK;
 }
@@ -756,7 +758,9 @@ static c_orm_error_t test_dlsym_hook(void *handle, const char *symbol_name,
  * @return C_ORM_OK.
  */
 static c_orm_error_t test_dlclose_hook(void *handle) {
-  ASSERT(handle != NULL);
+  if (handle == NULL) {
+    return C_ORM_ERROR_VALIDATION;
+  }
   g_dl_closed++;
   return C_ORM_OK;
 }

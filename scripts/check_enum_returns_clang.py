@@ -283,6 +283,8 @@ def check_file(
         "../c-str-span/c_str_span",
         "../c89stringutils/c89stringutils",
         "../c-fs/include",
+        "../greatest",
+        "build/_deps/greatest-src",
         "build/_deps/cdd_c-src/include",
         "build/_deps/cdd_c-src/src",
         "build/_deps/cdd_c-build/src",

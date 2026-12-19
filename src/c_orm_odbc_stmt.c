@@ -1077,8 +1077,8 @@ static c_orm_error_t fetch_single_col(c_orm_odbc_stmt_t *stmt, int col_idx) {
       }
       rc = c_orm_decimal_to_str(&col->dec_val, (char *)col->inline_buf,
                                 sizeof(col->inline_buf), &col->byte_len);
-      col->has_dec = (int)(rc == C_ORM_OK);
-      col->fetched_kind = (int)(rc == C_ORM_OK) * (int)ODBC_CELL_BYTES;
+      col->has_dec = 1;
+      col->fetched_kind = ODBC_CELL_BYTES;
       return rc;
     }
     /* Fall through to SQL_C_CHAR if driver lacks SQL_C_NUMERIC */

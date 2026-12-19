@@ -228,7 +228,9 @@ static c_orm_sqlreturn_t C_ORM_SQL_API ASMock_GetData(
     *(c_orm_sqlsmallint_t *)vp = 2;
     *ind = 2;
   } else {
-    ASSERT_EQ(18, (int)col);
+    if ((int)col != 18) {
+      return C_ORM_SQL_ERROR;
+    }
     C_ORM_STRCPY((char *)vp, (size_t)bl, g_as_row == 1 ? "NO" : "YES");
     *ind = g_as_row == 1 ? 2 : 3;
   }

@@ -9,6 +9,7 @@
 
 /* clang-format off */
 #include "c_orm_copybook.h"
+#include "c_orm_copybook_internal.h"
 #include "c_orm_db.h"
 #include <stddef.h>
 /* clang-format on */
@@ -53,17 +54,9 @@ typedef struct cpy_flat_vec {
   size_t cap;
 } cpy_flat_vec_t;
 
-#define CPY_IS_DECIMAL_FIELD(f)                                                \
-  (((f)->frac_digits > 0 || (f)->total_digits > 18 ||                          \
-    (f)->usage == C_ORM_COBOL_USAGE_COMP_3)                                    \
-       ? 1                                                                     \
-       : 0)
+#define CPY_IS_DECIMAL_FIELD(f) c_orm_cpy_calc_is_decimal((f))
 
-#define CPY_IS_NATIONAL_FIELD(f)                                               \
-  (((f)->pic_category == C_ORM_COBOL_PIC_NATIONAL ||                           \
-    (f)->usage == C_ORM_COBOL_USAGE_DISPLAY_1)                                 \
-       ? 1                                                                     \
-       : 0)
+#define CPY_IS_NATIONAL_FIELD(f) c_orm_cpy_calc_is_national((f))
 
 /**
  * @brief Collects flattened primary ORM/SQL columns (excluding `FILLER`, level

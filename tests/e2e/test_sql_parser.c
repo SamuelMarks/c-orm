@@ -12,9 +12,7 @@ extern "C" {
 #include "c_orm_safe_crt.h"
 #include "c_orm_sql.h"
 #include "c_orm_api.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include "query_projection.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -526,20 +524,16 @@ TEST test_sql_parser_table_constraints(void) {
 
 /**
  * @brief Test suite runner for SQL parser unit tests.
- * @param sql_parser_suite Suite runner function name.
- * @return GREATEST suite result.
  */
 SUITE(sql_parser_suite) {
-  c_orm_malloc_fn_t old_malloc;
-  c_orm_realloc_fn_t old_realloc;
-  c_orm_free_fn_t old_free;
+  c_orm_malloc_fn_t old_malloc = c_orm_malloc;
+  c_orm_realloc_fn_t old_realloc = c_orm_realloc;
+  c_orm_free_fn_t old_free = c_orm_free;
 
-  old_malloc = c_orm_malloc;
-  old_realloc = c_orm_realloc;
-  old_free = c_orm_free;
-
-  ASSERT_EQ(C_ORM_OK,
-            c_orm_set_allocators(m_mock_malloc, m_mock_realloc, m_mock_free));
+  if (c_orm_set_allocators(m_mock_malloc, m_mock_realloc, m_mock_free) !=
+      C_ORM_OK) {
+    SUITE_FAIL(GREATEST_ERR_FAILURE);
+  }
 
   RUN_TEST(test_sql_parser_basic);
   RUN_TEST(test_sql_parser_table_constraints);
@@ -547,7 +541,9 @@ SUITE(sql_parser_suite) {
   RUN_TEST(test_sql_lex_oom);
   RUN_TEST(test_sql_parser_errors);
 
-  ASSERT_EQ(C_ORM_OK, c_orm_set_allocators(old_malloc, old_realloc, old_free));
+  if (c_orm_set_allocators(old_malloc, old_realloc, old_free) != C_ORM_OK) {
+    SUITE_FAIL(GREATEST_ERR_FAILURE);
+  }
 }
 
 #ifdef __cplusplus

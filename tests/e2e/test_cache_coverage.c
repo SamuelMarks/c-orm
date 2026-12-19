@@ -11,9 +11,7 @@ extern "C" {
 #include "c_orm_safe_crt.h"
 #include "c_orm_api.h"
 #include "c_orm_db.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,7 +90,10 @@ static c_orm_error_t my_mock_unlock(pthread_mutex_t *m) {
  */
 static c_orm_error_t my_mock_destroy(pthread_mutex_t *m) {
   if (mock_mutex_destroy_fail) {
-    ASSERT_EQ(C_ORM_OK, orig_mutex_destroy(m));
+    c_orm_error_t rc = orig_mutex_destroy(m);
+    if (rc != C_ORM_OK) {
+      return rc;
+    }
     return C_ORM_ERROR_BUSY;
   }
   return orig_mutex_destroy(m);
@@ -172,7 +173,9 @@ static c_orm_error_t mock_prepare(c_orm_db_t *db, const char *sql,
   }
   q = NULL;
   rc = c_orm_default_malloc(sizeof(mock_query_t), (void **)&q);
-  ASSERT_EQ(C_ORM_OK, rc);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
   q->id = 1;
   *out_query = (c_orm_query_t *)q;
   return C_ORM_OK;
@@ -829,7 +832,6 @@ TEST test_cache_all_mutex_and_free_error_branches(void) {
  * @param cache_coverage_suite Suite runner function name.
  */
 SUITE(cache_coverage_suite) {
-  static int recursed = 0;
   c_orm_malloc_fn_t old_malloc;
   c_orm_free_fn_t old_free;
 
@@ -873,14 +875,6 @@ SUITE(cache_coverage_suite) {
 
   c_orm_set_allocators(old_malloc, c_orm_realloc, c_orm_free);
   c_orm_set_allocators(c_orm_malloc, c_orm_realloc, old_free);
-
-  if (!recursed) {
-    recursed = 1;
-    greatest_set_test_filter("never_match_filter");
-    cache_coverage_suite();
-    greatest_set_test_filter(NULL);
-    recursed = 0;
-  }
 }
 
 #ifdef __cplusplus

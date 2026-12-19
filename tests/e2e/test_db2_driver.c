@@ -19,9 +19,7 @@
 #include "c_orm_safe_crt.h"
 #include "c_orm_sqlite.h"
 #include "c_orm_string_builder.h"
-#define GREATEST_USE_LONGJMP 0
 #include "greatest.h"
-#include "test_assert_zero_branch.h"
 #include <stdlib.h>
 #include <string.h>
 /* clang-format on */
@@ -527,7 +525,9 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLDb2_GetData(
       return C_ORM_SQL_SUCCESS;
     }
     /* Db2 z/OS dash-dot timestamp */
-    ASSERT_EQ(4, (int)Col_or_Param_Num);
+    if ((int)Col_or_Param_Num != 4) {
+      return C_ORM_SQL_ERROR;
+    }
     C_ORM_STRCPY((char *)TargetValuePtr, (size_t)BufferLength,
                  "2026-11-17-14.35.59.123456");
     *StrLen_or_IndPtr = 26;
@@ -537,7 +537,9 @@ static c_orm_sqlreturn_t C_ORM_SQL_API SQLDb2_GetData(
     const char *sp = (g_db2.cur_row == 1)
                          ? "Infinity"
                          : ((g_db2.cur_row == 2) ? "-Infinity" : "sNaN");
-    ASSERT_EQ(4, g_db2.mode);
+    if (g_db2.mode != 4) {
+      return C_ORM_SQL_ERROR;
+    }
     C_ORM_STRCPY((char *)TargetValuePtr, (size_t)BufferLength, sp);
     *StrLen_or_IndPtr = (c_orm_sqllen_t)strlen(sp);
     return C_ORM_SQL_SUCCESS;

@@ -4,7 +4,6 @@
  */
 
 /* clang-format off */
-#define GREATEST_USE_TIME 0
 #include "c_orm_safe_crt.h"
 #include "Models.h"
 #include "c_orm_api.h"
@@ -13,8 +12,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "test_greatest_coverage.h"
-#include "test_assert_zero_branch.h"
+#define GREATEST_IMPLEMENTATION
+#include "greatest.h"
 /* clang-format on */
 
 #if defined(_MSC_VER)
@@ -119,8 +118,10 @@ TEST benchmark_specific_struct_hydration_1m(void) {
     memset(&users, 0, sizeof(users));
     err = c_orm_find_all(db, &Users_meta, &users);
     ASSERT_EQ_FMT(C_ORM_OK, err, "%d");
-    ASSERT_EQ_FMT((unsigned long)10000, (unsigned long)users.length, "%lu");
+    ASSERT_EQ_SIZE((size_t)10000, users.length);
     ASSERT_EQ_FMT(C_ORM_OK, Users_Array_free(&users), "%d");
+    EMIT_DART_INT("SpecificHydrationRows", 10000);
+    EMIT_DART_TEXT("BenchmarkBackend", "sqlite-memory");
   }
 
   PASS();
@@ -261,8 +262,6 @@ SUITE(benchmarks_suite) {
  * @return 0 on test success.
  */
 int main(int argc, char **argv) {
-  c_orm_error_t cov_rc;
-  cov_rc = test_greatest_internals_coverage();
 #if defined(_MSC_VER)
   _set_invalid_parameter_handler(my_invalid_parameter_handler);
 #if defined(_DEBUG)
@@ -272,7 +271,6 @@ int main(int argc, char **argv) {
 #endif
 #endif
   GREATEST_MAIN_BEGIN();
-  greatest_info.failed += (unsigned int)(cov_rc != C_ORM_OK);
   RUN_SUITE(benchmarks_suite);
   GREATEST_MAIN_END();
 }

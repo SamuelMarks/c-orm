@@ -139,6 +139,7 @@ def get_compile_args():
         "../c-fs/include",
         "../c-str-span/c_str_span",
         "../c89stringutils/c89stringutils",
+        "../greatest",
     ):
         if os.path.isdir(local_inc):
             compile_args.append(f"-I{local_inc}")
@@ -627,16 +628,16 @@ def generate_test_report(
             ".*_deps.*",
             "-e",
             ".*CMakeFiles.*",
+            "-e",
+            "src/legacy_cdd_db/.*",
+            "-e",
+            "tests/.*",
             "--filter",
             "include/.*",
             "--filter",
             "src/.*",
             "--filter",
             "examples/.*",
-            "--filter",
-            "tests/.*",
-            "--filter",
-            f"{norm_cov}/tests/.*",
             "--json-summary",
             cov_json,
         ]

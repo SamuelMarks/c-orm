@@ -9,6 +9,7 @@
 
 /* clang-format off */
 #include "c_orm_copybook.h"
+#include "c_orm_copybook_internal.h"
 #include "c_orm_db.h"
 #include <stddef.h>
 /* clang-format on */
@@ -59,11 +60,7 @@ typedef struct cpy_wire_val {
 #define WIRE_TO_UPPER(c)                                                       \
   (((c) >= 'a' && (c) <= 'z') ? (unsigned char)((c) - ('a' - 'A')) : (c))
 
-#define WIRE_IS_DECIMAL_ELEM(f)                                                \
-  (((f)->frac_digits > 0 || (f)->total_digits > 18 ||                          \
-    (f)->usage == C_ORM_COBOL_USAGE_COMP_3)                                    \
-       ? 1                                                                     \
-       : 0)
+#define WIRE_IS_DECIMAL_ELEM(f) c_orm_cpy_calc_is_decimal((f))
 
 /**
  * @brief Case-insensitive identifier match treating `-` and `_` identically.

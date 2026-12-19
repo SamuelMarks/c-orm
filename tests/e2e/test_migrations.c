@@ -1555,7 +1555,6 @@ TEST test_get_applied_failure_branches(void) {
  * @param migrations_suite Suite runner function name.
  */
 SUITE(migrations_suite) {
-  static int recursed = 0;
   c_orm_malloc_fn_t old_malloc;
   c_orm_realloc_fn_t old_realloc;
   c_orm_free_fn_t old_free;
@@ -1580,12 +1579,4 @@ SUITE(migrations_suite) {
   RUN_TEST(test_migrations_db2_odbc_and_dir_exhaustive);
 
   c_orm_set_allocators(old_malloc, old_realloc, old_free);
-
-  if (!recursed) {
-    recursed = 1;
-    greatest_set_test_filter("never_match_filter");
-    migrations_suite();
-    greatest_set_test_filter(NULL);
-    recursed = 0;
-  }
 }

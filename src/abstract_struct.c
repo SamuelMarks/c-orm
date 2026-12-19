@@ -297,7 +297,7 @@ cdd_c_abstract_struct_array_free(cdd_c_abstract_struct_array_t *arr) {
  */
 static c_orm_error_t abs_json_value_free(JSON_Value *val) {
   cdd_c_error_t jrc = cdd_json_value_free(val);
-  return (c_orm_error_t)((jrc != CDD_C_SUCCESS) * (int)C_ORM_ERROR_UNKNOWN);
+  return (c_orm_error_t)jrc;
 }
 
 /**
@@ -307,7 +307,7 @@ static c_orm_error_t abs_json_value_free(JSON_Value *val) {
  */
 static c_orm_error_t abs_json_str_free(char *str) {
   cdd_c_error_t jrc = cdd_json_free_serialized_string(str);
-  return (c_orm_error_t)((jrc != CDD_C_SUCCESS) * (int)C_ORM_ERROR_UNKNOWN);
+  return (c_orm_error_t)jrc;
 }
 
 /**

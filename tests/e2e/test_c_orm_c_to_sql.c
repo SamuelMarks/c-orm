@@ -16,9 +16,7 @@ extern "C" {
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 /* clang-format on */
 
 /** @brief Countdown for mock malloc in c_to_sql tests. */
@@ -1811,7 +1809,6 @@ TEST test_c_to_sql_exhaustive_db2_odbc_and_oom(void) {
  * @param c_to_sql_suite Suite runner function name.
  */
 SUITE(c_to_sql_suite) {
-  static int recursed = 0;
   RUN_TEST(test_write_struct_to_sql_create_table);
   RUN_TEST(test_cdd_c_meta_to_sql_create_table);
   RUN_TEST(test_cdd_c_meta_diff_and_sql);
@@ -1827,13 +1824,6 @@ SUITE(c_to_sql_suite) {
   RUN_TEST(test_c_to_sql_edge_cases);
   RUN_TEST(test_c_to_sql_additional_branches);
   RUN_TEST(test_c_to_sql_exhaustive_db2_odbc_and_oom);
-  if (!recursed) {
-    recursed = 1;
-    greatest_set_test_filter("never_match_filter");
-    c_to_sql_suite();
-    greatest_set_test_filter(NULL);
-    recursed = 0;
-  }
 }
 
 #ifdef __cplusplus

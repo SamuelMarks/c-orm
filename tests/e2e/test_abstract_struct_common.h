@@ -16,9 +16,7 @@
 #include "cdd_c_orm_meta.h"
 #include "c_cdd/json_dom.h"
 #include <errno.h>
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <time.h>
 /* clang-format on */
 

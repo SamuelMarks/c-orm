@@ -113,6 +113,11 @@ C_ORM_EXPORT c_orm_error_t c_orm_fopen(FILE **fp_ptr, const char *filename,
 #endif
 }
 
+#ifdef C_ORM_TEST_ALLOCATOR
+/** @brief Flag to simulate c_orm_tmpfile failure. */
+C_ORM_EXPORT int c_orm_mock_tmpfile_fail = 0;
+#endif
+
 /**
  * @brief Safe tmpfile wrapper.
  * @param fp_ptr Pointer to file handle pointer.
@@ -123,9 +128,19 @@ C_ORM_EXPORT c_orm_error_t c_orm_tmpfile(FILE **fp_ptr) {
     return C_ORM_ERROR_UNKNOWN;
   }
 #if defined(_MSC_VER)
+#ifdef C_ORM_TEST_ALLOCATOR
+  if (c_orm_mock_tmpfile_fail) {
+    *fp_ptr = NULL;
+    return C_ORM_ERROR_UNKNOWN;
+  }
+#endif
   return (tmpfile_s(fp_ptr) == 0) ? C_ORM_OK : C_ORM_ERROR_UNKNOWN;
 #else
+#ifdef C_ORM_TEST_ALLOCATOR
+  *fp_ptr = c_orm_mock_tmpfile_fail ? NULL : tmpfile();
+#else
   *fp_ptr = tmpfile();
+#endif
   return (*fp_ptr == NULL) ? C_ORM_ERROR_UNKNOWN : C_ORM_OK;
 #endif
 }
@@ -188,10 +203,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_rewind_and_read(FILE *fp, char *buf,
  * @return C_ORM_OK on success, or C_ORM_ERROR_UNKNOWN on failure.
  */
 C_ORM_EXPORT c_orm_error_t c_orm_setenv(const char *name, const char *value) {
-  if (!name || !value || name[0] == '\0' || strchr(name, '=') != NULL) {
+  if (!name || !value) {
     return C_ORM_ERROR_UNKNOWN;
   }
 #if defined(_WIN32)
+  if (name[0] == '\0' || strchr(name, '=') != NULL) {
+    return C_ORM_ERROR_UNKNOWN;
+  }
   return (_putenv_s(name, value) == 0) ? C_ORM_OK : C_ORM_ERROR_UNKNOWN;
 #else
   return (setenv(name, value, 1) == 0) ? C_ORM_OK : C_ORM_ERROR_UNKNOWN;
@@ -204,10 +222,13 @@ C_ORM_EXPORT c_orm_error_t c_orm_setenv(const char *name, const char *value) {
  * @return C_ORM_OK on success, or C_ORM_ERROR_UNKNOWN on failure.
  */
 C_ORM_EXPORT c_orm_error_t c_orm_unsetenv(const char *name) {
-  if (!name || name[0] == '\0' || strchr(name, '=') != NULL) {
+  if (!name) {
     return C_ORM_ERROR_UNKNOWN;
   }
 #if defined(_WIN32)
+  if (name[0] == '\0' || strchr(name, '=') != NULL) {
+    return C_ORM_ERROR_UNKNOWN;
+  }
   return (_putenv_s(name, "") == 0) ? C_ORM_OK : C_ORM_ERROR_UNKNOWN;
 #else
   return (unsetenv(name) == 0) ? C_ORM_OK : C_ORM_ERROR_UNKNOWN;

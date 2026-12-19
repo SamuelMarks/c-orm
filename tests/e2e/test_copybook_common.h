@@ -21,9 +21,7 @@
 #include "c_orm_sqlite.h"
 #include "c_orm_string_builder.h"
 #include "c_orm_struct.h"
-#define GREATEST_USE_LONGJMP 0
 #include "greatest.h"
-#include "test_assert_zero_branch.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>

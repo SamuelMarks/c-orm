@@ -102,6 +102,7 @@ if(C_ORM_BUILD_TESTS)
             test_migrations.c
             test_migrations_odbc_db2.c
             test_oom_coverage.c
+            test_gcc_branch_coverage.c
             test_codegen_coverage.c
             test_query_builder_coverage.c
             test_orm_gen.c
@@ -130,6 +131,7 @@ if(C_ORM_BUILD_TESTS)
             e2e_models
             ${_c_orm_sqlite_target}
         INCLUDES
+            "${PROJECT_SOURCE_DIR}/src"
             "${PROJECT_SOURCE_DIR}/tests"
             "${CMAKE_CURRENT_SOURCE_DIR}"
             "${CMAKE_CURRENT_BINARY_DIR}"

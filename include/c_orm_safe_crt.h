@@ -186,6 +186,12 @@ C_ORM_EXPORT extern int c_orm_mock_safe_crt_countdown;
  * (`0` = disabled, non-zero = fail).
  */
 C_ORM_EXPORT extern int c_orm_mock_fclose_fail;
+
+/**
+ * @brief Flag to simulate `c_orm_tmpfile` failure in fault-injection tests
+ * (`0` = disabled, non-zero = fail).
+ */
+C_ORM_EXPORT extern int c_orm_mock_tmpfile_fail;
 #endif /* C_ORM_TEST_ALLOCATOR */
 
 #define C_ORM_SETENV(name, val) c_orm_setenv((name), (val))

@@ -11,13 +11,11 @@
 #include "functions/parse/fs.h"
 #include "migration.h"
 #include "migration_runner.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "test_assert_zero_branch.h"
 /* clang-format on */
 
 #ifdef __cplusplus

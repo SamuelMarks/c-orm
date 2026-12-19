@@ -271,8 +271,8 @@ c_orm_error_t c_orm_mem_mem_cell_free(mem_cell_t *cell);
  * @param out_clone Output pointer receiving allocated copy.
  * @return C_ORM_OK on success, or C_ORM_ERROR_MEMORY on OOM.
  */
-NO_DISCARD c_orm_error_t c_orm_mem_clone_mem_cell(const mem_cell_t *src,
-                                                  mem_cell_t **out_clone);
+C_ORM_EXPORT NO_DISCARD c_orm_error_t
+c_orm_mem_clone_mem_cell(const mem_cell_t *src, mem_cell_t **out_clone);
 
 /**
  * @brief Frees an entire linked list of `mem_table_t` structures.
@@ -384,8 +384,8 @@ int c_orm_mem_mem_calc_resolve_col_index(const mem_table_t *t,
  * @param out_ord Output ordering sign (`< 0`, `0`, `> 0`).
  * @return 1 if comparable, or 0 otherwise.
  */
-int c_orm_mem_mem_cmp_cells(const mem_cell_t *a, const mem_cell_t *b,
-                            int *out_ord);
+C_ORM_EXPORT int c_orm_mem_mem_cmp_cells(const mem_cell_t *a,
+                                         const mem_cell_t *b, int *out_ord);
 
 /**
  * @brief Evaluates all conjunctive WHERE conditions in `q` against `row`.

@@ -18,9 +18,7 @@ extern "C" {
 #include "c_orm_odbc_abi.h"
 #include "c_orm_postgres.h"
 #include "c_orm_sqlite.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -100,10 +98,14 @@ static int mock_migrate_fail = 0;
 static c_orm_error_t
 mock_migrate_all(c_orm_db_t *db, const c_orm_migration_t *migrations,
                  size_t count, const c_orm_migration_options_t *options) {
+  c_orm_error_t log_rc;
   (void)db;
   (void)migrations;
   (void)count;
-  ASSERT_EQ(C_ORM_OK, options->log_cb("Mock migrate all log"));
+  log_rc = options->log_cb("Mock migrate all log");
+  if (log_rc != C_ORM_OK) {
+    return log_rc;
+  }
   if (mock_migrate_fail) {
     return C_ORM_ERROR_SQL;
   }
@@ -316,10 +318,7 @@ TEST test_cli_create(void) {
  * @brief Removes a temporary test file without ignoring return status via cast.
  * @param p File path to remove.
  */
-static void cli_rm(const char *p) {
-  int r = remove(p);
-  ASSERT_NEQ(-999, r);
-}
+static void cli_rm(const char *p) { remove(p); }
 
 /**
  * @brief Deletes all `.up.sql` and `.down.sql` migration files in `dir`.
@@ -329,17 +328,23 @@ static void clean_cli_mig_dir(const char *dir) {
   c_orm_migration_t *migs = NULL;
   size_t mcnt = 0;
   size_t mi;
-  ASSERT_EQ(C_ORM_OK, c_orm_migration_load_dir(dir, &migs, &mcnt));
+  if (c_orm_migration_load_dir(dir, &migs, &mcnt) != C_ORM_OK) {
+    return;
+  }
   for (mi = 0; mi < mcnt; mi++) {
     char pbuf[256];
-    ASSERT_EQ(C_ORM_OK, C_ORM_SPRINTF(pbuf, sizeof(pbuf), "%s/%s_%s.up.sql",
-                                      dir, migs[mi].version, migs[mi].name));
-    cli_rm(pbuf);
-    ASSERT_EQ(C_ORM_OK, C_ORM_SPRINTF(pbuf, sizeof(pbuf), "%s/%s_%s.down.sql",
-                                      dir, migs[mi].version, migs[mi].name));
-    cli_rm(pbuf);
+    if (C_ORM_SPRINTF(pbuf, sizeof(pbuf), "%s/%s_%s.up.sql", dir,
+                      migs[mi].version, migs[mi].name) == C_ORM_OK) {
+      cli_rm(pbuf);
+    }
+    if (C_ORM_SPRINTF(pbuf, sizeof(pbuf), "%s/%s_%s.down.sql", dir,
+                      migs[mi].version, migs[mi].name) == C_ORM_OK) {
+      cli_rm(pbuf);
+    }
   }
-  ASSERT_EQ(C_ORM_OK, c_orm_migration_free_array(migs, mcnt));
+  if (c_orm_migration_free_array(migs, mcnt) != C_ORM_OK) {
+    return;
+  }
 }
 
 /**
@@ -1610,7 +1615,6 @@ TEST test_cli_copybook_and_db2_odbc_branches(void) {
  * @param cli_suite Suite runner function name.
  */
 SUITE(cli_suite) {
-  static int recursed = 0;
   RUN_TEST(test_cli_help);
   RUN_TEST(test_cli_no_args);
   RUN_TEST(test_cli_init);
@@ -1625,13 +1629,6 @@ SUITE(cli_suite) {
   RUN_TEST(test_cli_sql2c);
 #endif
   RUN_TEST(test_cli_copybook_and_db2_odbc_branches);
-  if (!recursed) {
-    recursed = 1;
-    greatest_set_test_filter("never_match_filter");
-    cli_suite();
-    greatest_set_test_filter(NULL);
-    recursed = 0;
-  }
 }
 
 #ifdef __cplusplus

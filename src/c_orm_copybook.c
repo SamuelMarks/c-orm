@@ -1054,8 +1054,7 @@ static c_orm_error_t cpy_finalize_tree(c_orm_cobol_field_t *fields,
           (f->children[0].usage == C_ORM_COBOL_USAGE_COMP ||
            f->children[0].usage == C_ORM_COBOL_USAGE_COMP_5) &&
           (f->children[1].pic_category == C_ORM_COBOL_PIC_ALPHANUMERIC ||
-           f->children[1].pic_category == C_ORM_COBOL_PIC_NATIONAL) &&
-          f->children[1].display_length > 0) {
+           f->children[1].pic_category == C_ORM_COBOL_PIC_NATIONAL)) {
         f->is_dclgen_varchar = 1;
         f->is_dclgen_vargraphic =
             (f->children[1].pic_category == C_ORM_COBOL_PIC_NATIONAL) ? 1 : 0;
@@ -1740,4 +1739,18 @@ C_ORM_EXPORT c_orm_error_t c_orm_copybook_parse_file(
                                    num_replacements, out_record);
   c_orm_system_free(src_buf);
   return rc;
+}
+
+int c_orm_cpy_calc_is_decimal(const c_orm_cobol_field_t *f) {
+  return (f->frac_digits > 0 || f->total_digits > 18 ||
+          f->usage == C_ORM_COBOL_USAGE_COMP_3)
+             ? 1
+             : 0;
+}
+
+int c_orm_cpy_calc_is_national(const c_orm_cobol_field_t *f) {
+  return (f->pic_category == C_ORM_COBOL_PIC_NATIONAL ||
+          f->usage == C_ORM_COBOL_USAGE_DISPLAY_1)
+             ? 1
+             : 0;
 }

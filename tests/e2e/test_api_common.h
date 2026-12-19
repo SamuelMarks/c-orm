@@ -22,9 +22,7 @@
 #include "cdd_c_orm_meta.h"
 #include "hydrate_router.h"
 #include "abstract_struct.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

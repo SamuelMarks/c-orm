@@ -10,9 +10,7 @@ extern "C" {
 /* clang-format off */
 #include "c_orm_safe_crt.h"
 #include "c_orm_sql_to_c.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -1017,7 +1015,6 @@ test_sql_to_c_fk_pk_and_extended_projections(void) {
  * @param sql_to_c_suite Suite runner function name.
  */
 SUITE(sql_to_c_suite) {
-  static int recursed = 0;
   RUN_TEST(test_sql_to_c_header_emit);
   RUN_TEST(test_sql_to_c_source_emit);
   RUN_TEST(test_sql_to_c_errors);
@@ -1028,13 +1025,6 @@ SUITE(sql_to_c_suite) {
   RUN_TEST(test_sql_to_c_projection_types);
   RUN_TEST(test_sql_to_c_edge_cases);
   RUN_TEST(test_sql_to_c_fk_pk_and_extended_projections);
-  if (!recursed) {
-    recursed = 1;
-    greatest_set_test_filter("never_match_filter");
-    sql_to_c_suite();
-    greatest_set_test_filter(NULL);
-    recursed = 0;
-  }
 }
 
 #ifdef __cplusplus

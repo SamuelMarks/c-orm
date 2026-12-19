@@ -12,9 +12,7 @@ extern "C" {
 #include "c_orm_api.h"
 #include "c_orm_decimal.h"
 #include "c_orm_memory.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,7 +49,10 @@ static c_orm_error_t mem_slow_log_cb(const char *msg, void *user_data) {
  * @return C_ORM_ERROR_SQL after freeing underlying query.
  */
 static c_orm_error_t mem_failing_finalize(c_orm_query_t *query) {
-  ASSERT_EQ(C_ORM_OK, mem_orig_finalize(query));
+  c_orm_error_t rc = mem_orig_finalize(query);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
   return C_ORM_ERROR_SQL;
 }
 
@@ -436,7 +437,10 @@ static c_orm_error_t exec_mem_sql(c_orm_db_t *db, const char *sql) {
   int has_row = 0;
   c_orm_error_t rc;
   c_orm_error_t fin_rc;
-  ASSERT_EQ(C_ORM_OK, db->vtable->prepare(db, sql, &q));
+  rc = db->vtable->prepare(db, sql, &q);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
   rc = db->vtable->step(q, &has_row);
   fin_rc = db->vtable->finalize(q);
   return (rc != C_ORM_OK) ? rc : fin_rc;
@@ -1435,7 +1439,6 @@ TEST test_memory_exhaustive_coverage(void) {
  * @param memory_driver_suite Suite runner function name.
  */
 SUITE(memory_driver_suite) {
-  static int recursed = 0;
   c_orm_malloc_fn_t old_malloc;
   c_orm_realloc_fn_t old_realloc;
   c_orm_free_fn_t old_free;
@@ -1451,14 +1454,6 @@ SUITE(memory_driver_suite) {
   RUN_TEST(test_memory_exhaustive_coverage);
 
   c_orm_set_allocators(old_malloc, old_realloc, old_free);
-
-  if (!recursed) {
-    recursed = 1;
-    greatest_set_test_filter("never_match_filter");
-    memory_driver_suite();
-    greatest_set_test_filter(NULL);
-    recursed = 0;
-  }
 }
 
 #ifdef __cplusplus

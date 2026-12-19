@@ -12,9 +12,7 @@ extern "C" {
 #include "c_orm_sql.h"
 #include "c_orm_api.h"
 #include "query_projection.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <stdlib.h>
 #include <string.h>
 /* clang-format on */
@@ -1276,7 +1274,6 @@ test_sql_case_comments_quotes_and_fk_column(void) {
  * @param sql_suite Suite runner function name.
  */
 SUITE(sql_suite) {
-  static int recursed = 0;
   c_orm_malloc_fn_t old_malloc;
   c_orm_realloc_fn_t old_realloc;
   c_orm_free_fn_t old_free;
@@ -1305,14 +1302,6 @@ SUITE(sql_suite) {
   RUN_TEST(test_sql_case_comments_quotes_and_fk_column);
 
   c_orm_set_allocators(old_malloc, old_realloc, old_free);
-
-  if (!recursed) {
-    recursed = 1;
-    greatest_set_test_filter("never_match_filter");
-    sql_suite();
-    greatest_set_test_filter(NULL);
-    recursed = 0;
-  }
 }
 
 #ifdef __cplusplus

@@ -240,9 +240,10 @@ def clean_coverage_artifacts(cov_dir):
 def run_gcovr(cov_dir):
     """Execute gcovr scoped to repository directories and return minimum coverage %.
 
-    Computes line, function, and branch coverage across include/, src/, examples/,
-    and tests/, returning min(lines, functions, branches) so the badge accurately
-    reflects full test coverage.
+    Computes line, function, and branch coverage across include/, src/ (excluding
+    legacy test headers in src/legacy_cdd_db/), and examples/, returning
+    min(lines, functions, branches) so the badge accurately reflects full test
+    coverage.
 
     Args:
         cov_dir: Path to the CMake build directory containing fresh coverage data.
@@ -252,7 +253,6 @@ def run_gcovr(cov_dir):
     """
     if not is_tool("gcovr"):
         return None
-    norm_cov = cov_dir.strip("./")
     candidates = get_gcov_candidates(cov_dir)
     for gcov_exec in candidates:
         prog = gcov_exec.split()[0]
@@ -275,16 +275,16 @@ def run_gcovr(cov_dir):
             ".*_deps.*",
             "-e",
             ".*CMakeFiles.*",
+            "-e",
+            "src/legacy_cdd_db/.*",
+            "-e",
+            "tests/.*",
             "--filter",
             "include/.*",
             "--filter",
             "src/.*",
             "--filter",
             "examples/.*",
-            "--filter",
-            "tests/.*",
-            "--filter",
-            f"{norm_cov}/tests/.*",
             "--print-summary",
         ]
         res = subprocess.run(

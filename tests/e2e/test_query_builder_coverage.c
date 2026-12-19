@@ -12,9 +12,7 @@ extern "C" {
 #include "c_orm_safe_crt.h"
 #include "c_orm_api.h"
 #include "c_orm_query_builder.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -993,10 +991,11 @@ static void set_sb_room(struct test_qb_string_builder *sb, size_t room) {
   char *new_buf;
   new_cap = sb->length + 1 + room;
   new_buf = NULL;
-  ASSERT_EQ(C_ORM_OK,
-            c_orm_default_realloc(sb->buffer, new_cap, (void **)&new_buf));
-  sb->buffer = new_buf;
-  sb->capacity = new_cap;
+  if (c_orm_default_realloc(sb->buffer, new_cap, (void **)&new_buf) ==
+      C_ORM_OK) {
+    sb->buffer = new_buf;
+    sb->capacity = new_cap;
+  }
 }
 
 /**
@@ -1703,19 +1702,11 @@ TEST test_query_builder_db2_and_safe_crt_branches(void) {
  * @param query_builder_coverage_suite Suite runner function name.
  */
 SUITE(query_builder_coverage_suite) {
-  static int recursed = 0;
   RUN_TEST(test_query_builder_coverage);
   RUN_TEST(test_query_builder_oom);
   RUN_TEST(qb_exhaustive_oom_all);
   RUN_TEST(test_query_builder_append_error_branches);
   RUN_TEST(test_query_builder_db2_and_safe_crt_branches);
-  if (!recursed) {
-    recursed = 1;
-    greatest_set_test_filter("never_match_filter");
-    query_builder_coverage_suite();
-    greatest_set_test_filter(NULL);
-    recursed = 0;
-  }
 }
 
 #if defined(__clang__) || defined(__GNUC__)

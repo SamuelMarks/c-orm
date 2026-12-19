@@ -143,12 +143,16 @@ static c_orm_error_t sweep_dml_sql_countdown(c_orm_ast_query_t *q,
     c_orm_mock_string_builder_append_countdown = step;
     rc = c_orm_query_to_sql(q, dialect, &s, use_params ? &p : NULL);
     c_orm_mock_string_builder_append_countdown = -1;
-    ASSERT_EQ(C_ORM_OK, c_orm_query_params_cleanup(&p));
+    if (c_orm_query_params_cleanup(&p) != C_ORM_OK) {
+      return C_ORM_ERROR_MEMORY;
+    }
     if (rc == C_ORM_OK) {
       c_orm_system_free(s);
       break;
     }
-    ASSERT(step < max_steps + 50);
+    if (step >= max_steps + 50) {
+      return C_ORM_ERROR_OVERFLOW;
+    }
   }
   return C_ORM_OK;
 }

@@ -1325,7 +1325,6 @@ TEST test_abstract_struct_allocation_limits(void) {
  * @param abstract_struct_suite Suite runner function name.
  */
 SUITE(abstract_struct_suite) {
-  static int recursed = 0;
   RUN_TEST(test_abstract_struct_memory_layout);
   RUN_TEST(test_variant_type_safety);
   RUN_TEST(test_abstract_struct_set_get);
@@ -1351,11 +1350,4 @@ SUITE(abstract_struct_suite) {
   RUN_TEST(test_abstract_struct_allocation_limits);
   RUN_TEST(test_abstract_struct_oom_coverage);
   RUN_TEST(test_abstract_decimal_odbc_db2_coverage);
-  if (!recursed) {
-    recursed = 1;
-    greatest_set_test_filter("never_match_filter");
-    abstract_struct_suite();
-    greatest_set_test_filter(NULL);
-    recursed = 0;
-  }
 }

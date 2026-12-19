@@ -13,9 +13,7 @@
 #include "c_orm_struct.h"
 #include "abstract_struct.h"
 #include "cdd_c_orm_meta.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>

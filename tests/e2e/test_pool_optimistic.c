@@ -11,9 +11,7 @@
 #include "c_orm_db.h"
 #include "c_orm_sqlite.h"
 #include "c_orm_memory.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,7 +77,10 @@ static c_orm_error_t (*g_real_disconnect)(c_orm_db_t *db) = NULL;
  * @return Always returns C_ORM_ERROR_CONNECTION.
  */
 static c_orm_error_t mock_failing_disconnect(c_orm_db_t *db) {
-  ASSERT_EQ(C_ORM_OK, g_real_disconnect(db));
+  c_orm_error_t rc = g_real_disconnect(db);
+  if (rc != C_ORM_OK) {
+    return rc;
+  }
   return C_ORM_ERROR_CONNECTION;
 }
 

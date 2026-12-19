@@ -10,10 +10,8 @@
 #include "c_orm_safe_crt.h"
 #include "c_orm_sql_to_c.h"
 #include <errno.h>
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
 #include <string.h>
-#include "test_assert_zero_branch.h"
 /* clang-format on */
 
 #ifdef __cplusplus

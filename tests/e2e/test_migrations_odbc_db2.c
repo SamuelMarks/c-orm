@@ -264,7 +264,9 @@ static c_orm_sqlreturn_t C_ORM_SQL_API MigOdbc_GetData(
     *(c_orm_sqlsmallint_t *)vp = 0;
     *ind = 2;
   } else {
-    ASSERT_EQ(18, (int)col);
+    if ((int)col != 18) {
+      return C_ORM_SQL_ERROR;
+    }
     C_ORM_STRCPY((char *)vp, (size_t)bl, "NO");
     *ind = 2;
   }

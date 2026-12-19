@@ -123,7 +123,7 @@ static c_orm_error_t orm_gen_try_fopen_stub(FILE **fp_ptr, const char *path,
  */
 static c_orm_error_t orm_gen_json_cleanup_free(JSON_Value *val) {
   cdd_c_error_t jrc = cdd_json_value_free(val);
-  return (c_orm_error_t)((jrc != CDD_C_SUCCESS) * (int)C_ORM_ERROR_UNKNOWN);
+  return (c_orm_error_t)jrc;
 }
 
 /**

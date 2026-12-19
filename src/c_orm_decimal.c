@@ -817,7 +817,7 @@ C_ORM_EXPORT c_orm_error_t c_orm_decimal_div(const c_orm_decimal_t *a,
     }
   } else {
     size_t drop_right = (size_t)(-shift_pow10);
-    for (idx = 0; idx < drop_right && idx < C_ORM_DECIMAL_MAX_DIGITS; ++idx) {
+    for (idx = 0; idx < drop_right; ++idx) {
       if (a->digits[idx] != 0) {
         rem_nz = 1;
       }

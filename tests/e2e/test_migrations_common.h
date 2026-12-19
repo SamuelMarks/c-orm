@@ -16,9 +16,7 @@
 #include "c_orm_odbc_abi.h"
 #include "c_orm_sqlite.h"
 #include "c_orm_sql_to_c.h"
-#define GREATEST_USE_LONGJMP 0
 #include <greatest.h>
-#include "test_assert_zero_branch.h"
 #include <stdlib.h>
 #include <string.h>
 #if !defined(_WIN32) && !defined(_MSC_VER) && !defined(__EMSCRIPTEN__) && !defined(__CYGWIN__)

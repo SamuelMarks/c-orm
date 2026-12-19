@@ -910,8 +910,7 @@ c_orm_sql_to_copybook_emit(const char *sql_ddl, c_orm_cobol_format_t format,
         cols[ci].scale = (unsigned char)(sc->scale >= 0 ? sc->scale : 0);
         break;
       case SQL_TYPE_CHAR:
-        cols[ci].type = sc->is_for_bit_data ? C_ORM_TYPE_BINARY_FIXED
-                                            : C_ORM_TYPE_CHAR_FIXED;
+        cols[ci].type = C_ORM_TYPE_CHAR_FIXED;
         cols[ci].fixed_length = (size_t)(sc->length > 0 ? sc->length : 1);
         break;
       case SQL_TYPE_BINARY:
