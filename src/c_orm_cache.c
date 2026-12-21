@@ -265,6 +265,18 @@ typedef c_orm_error_t (*c_orm_mutex_init_fn_t)(pthread_mutex_t *mutex,
 typedef c_orm_error_t (*c_orm_mutex_op_fn_t)(pthread_mutex_t *mutex);
 
 /**
+ * @brief Branchlessly maps a POSIX pthread status code (0 = success, non-zero =
+ * errno) to C_ORM_OK or C_ORM_ERROR_BUSY.
+ * @param prc Return code from a POSIX pthread_mutex_* call.
+ * @return C_ORM_OK when prc is 0, or C_ORM_ERROR_BUSY otherwise.
+ */
+static c_orm_error_t c_orm_calc_pthread_err(int prc) {
+  unsigned int u = (unsigned int)prc;
+  unsigned int nz = ((u | (~u + 1U)) >> (sizeof(unsigned int) * 8U - 1U)) & 1U;
+  return (c_orm_error_t)(nz * (unsigned int)C_ORM_ERROR_BUSY);
+}
+
+/**
  * @brief Default POSIX pthread_mutex_init wrapper returning c_orm_error_t.
  * @param mutex Mutex pointer to initialize.
  * @param attr Optional mutex attributes pointer.
@@ -273,7 +285,10 @@ typedef c_orm_error_t (*c_orm_mutex_op_fn_t)(pthread_mutex_t *mutex);
 static c_orm_error_t
 c_orm_default_pthread_init(pthread_mutex_t *mutex,
                            const pthread_mutexattr_t *attr) {
-  return pthread_mutex_init(mutex, attr) == 0 ? C_ORM_OK : C_ORM_ERROR_BUSY;
+  if (!mutex) {
+    return C_ORM_ERROR_BUSY;
+  }
+  return c_orm_calc_pthread_err(pthread_mutex_init(mutex, attr));
 }
 
 /**
@@ -282,7 +297,10 @@ c_orm_default_pthread_init(pthread_mutex_t *mutex,
  * @return C_ORM_OK on success, or C_ORM_ERROR_BUSY on failure.
  */
 static c_orm_error_t c_orm_default_pthread_lock(pthread_mutex_t *mutex) {
-  return pthread_mutex_lock(mutex) == 0 ? C_ORM_OK : C_ORM_ERROR_BUSY;
+  if (!mutex) {
+    return C_ORM_ERROR_BUSY;
+  }
+  return c_orm_calc_pthread_err(pthread_mutex_lock(mutex));
 }
 
 /**
@@ -291,7 +309,10 @@ static c_orm_error_t c_orm_default_pthread_lock(pthread_mutex_t *mutex) {
  * @return C_ORM_OK on success, or C_ORM_ERROR_BUSY on failure.
  */
 static c_orm_error_t c_orm_default_pthread_unlock(pthread_mutex_t *mutex) {
-  return pthread_mutex_unlock(mutex) == 0 ? C_ORM_OK : C_ORM_ERROR_BUSY;
+  if (!mutex) {
+    return C_ORM_ERROR_BUSY;
+  }
+  return c_orm_calc_pthread_err(pthread_mutex_unlock(mutex));
 }
 
 /**
@@ -300,7 +321,10 @@ static c_orm_error_t c_orm_default_pthread_unlock(pthread_mutex_t *mutex) {
  * @return C_ORM_OK on success, or C_ORM_ERROR_BUSY on failure.
  */
 static c_orm_error_t c_orm_default_pthread_destroy(pthread_mutex_t *mutex) {
-  return pthread_mutex_destroy(mutex) == 0 ? C_ORM_OK : C_ORM_ERROR_BUSY;
+  if (!mutex) {
+    return C_ORM_ERROR_BUSY;
+  }
+  return c_orm_calc_pthread_err(pthread_mutex_destroy(mutex));
 }
 
 #ifdef C_ORM_TEST_ALLOCATOR
@@ -332,21 +356,30 @@ C_ORM_EXPORT c_orm_error_t c_orm_mutex_create(void **out_lock) {
   }
 #ifdef C_ORM_TEST_ALLOCATOR
   if (c_orm_mock_cache_init_fail) {
-    c_orm_system_free(*out_lock);
+    c_orm_error_t frc = c_orm_system_free(*out_lock);
     *out_lock = NULL;
+    if (frc != C_ORM_OK) {
+      return frc;
+    }
     return C_ORM_ERROR_BUSY;
   }
   rc = c_orm_mutex_init_ptr((pthread_mutex_t *)(*out_lock), NULL);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(*out_lock);
+    c_orm_error_t frc = c_orm_system_free(*out_lock);
     *out_lock = NULL;
+    if (frc != C_ORM_OK) {
+      return frc;
+    }
     return rc;
   }
 #else
   rc = c_orm_default_pthread_init((pthread_mutex_t *)(*out_lock), NULL);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(*out_lock);
+    c_orm_error_t frc = c_orm_system_free(*out_lock);
     *out_lock = NULL;
+    if (frc != C_ORM_OK) {
+      return frc;
+    }
     return rc;
   }
 #endif
@@ -406,17 +439,26 @@ C_ORM_EXPORT c_orm_error_t c_orm_mutex_destroy(void *lock) {
 #ifdef C_ORM_TEST_ALLOCATOR
   rc = c_orm_mutex_destroy_ptr((pthread_mutex_t *)lock);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(lock);
+    c_orm_error_t frc = c_orm_system_free(lock);
+    if (frc != C_ORM_OK) {
+      return frc;
+    }
     return rc;
   }
   if (c_orm_mock_cache_destroy_fail) {
-    c_orm_system_free(lock);
+    c_orm_error_t frc = c_orm_system_free(lock);
+    if (frc != C_ORM_OK) {
+      return frc;
+    }
     return C_ORM_ERROR_BUSY;
   }
 #else
   rc = c_orm_default_pthread_destroy((pthread_mutex_t *)lock);
   if (rc != C_ORM_OK) {
-    c_orm_system_free(lock);
+    c_orm_error_t frc = c_orm_system_free(lock);
+    if (frc != C_ORM_OK) {
+      return frc;
+    }
     return rc;
   }
 #endif

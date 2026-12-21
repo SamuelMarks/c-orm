@@ -406,8 +406,91 @@ TEST test_api_escape_soft_delete_bool_and_hydrate_cap(void) {
  * 3. POSIX Mutex Error-Check, Compat Env/Tmpfile & SQLite Aborted BLOB Close
  * ========================================================================== */
 
+#if !defined(_WIN32) && !defined(_WIN64) && !defined(EMSCRIPTEN_NO_THREADS) && \
+    !defined(C_ORM_NO_THREADS)
 /**
- * @brief Exercises POSIX `pthread_mutex_*` failure branches via
+ * @brief Scoped holder ensuring a stack-allocated `PTHREAD_MUTEX_ERRORCHECK`
+ * mutex is unlocked and destroyed before its stack frame unwinds (preventing
+ * dangling `self->robust_list.head` stack nodes on musl/Emscripten).
+ */
+typedef struct GccCovErrMutexGuard {
+  /** @brief Underlying POSIX error-checking mutex. */
+  pthread_mutex_t mtx;
+  /** @brief Non-zero while `mtx` is initialized and not yet destroyed. */
+  int initialized;
+  /** @brief Non-zero while `mtx` is owned by the active test thread. */
+  int locked;
+} GccCovErrMutexGuard_t;
+
+/**
+ * @brief LIFO `DEFER` callback unlocking (if still held) and destroying a
+ * `GccCovErrMutexGuard_t` before the enclosing test's stack frame exits.
+ * @param udata Pointer to `GccCovErrMutexGuard_t`.
+ * @return GREATEST_ERR_SUCCESS on clean teardown, or GREATEST_ERR_FAILURE.
+ */
+NO_DISCARD static greatest_err_t cleanup_errcheck_mutex_cb(void *udata) {
+  GccCovErrMutexGuard_t *guard = (GccCovErrMutexGuard_t *)udata;
+  c_orm_error_t urc = C_ORM_OK;
+  c_orm_error_t drc = C_ORM_OK;
+  if (guard == NULL || !guard->initialized) {
+    return GREATEST_ERR_SUCCESS;
+  }
+  if (guard->locked) {
+    urc = c_orm_mutex_unlock_ptr(&guard->mtx);
+    guard->locked = 0;
+  }
+  drc = c_orm_mutex_destroy_ptr(&guard->mtx);
+  guard->initialized = 0;
+  return (urc == C_ORM_OK && drc == C_ORM_OK) ? GREATEST_ERR_SUCCESS
+                                              : GREATEST_ERR_FAILURE;
+}
+
+static gcc_cov_mutex_op_fn_t gcc_cov_saved_destroy_ptr = NULL;
+
+/**
+ * @brief Mock `c_orm_free_fn_t` that releases heap memory and simulates a
+ * deallocation error (`C_ORM_ERROR_MEMORY`).
+ * @param ptr Heap pointer to free.
+ * @return C_ORM_ERROR_MEMORY.
+ */
+NO_DISCARD static c_orm_error_t gcc_cov_fail_after_free(void *ptr) {
+  free(ptr);
+  return C_ORM_ERROR_MEMORY;
+}
+
+/**
+ * @brief Mock POSIX mutex init callback simulating `pthread_mutex_init`
+ * failure.
+ * @param mutex Unused mutex pointer.
+ * @param attr Unused attribute pointer.
+ * @return C_ORM_ERROR_BUSY.
+ */
+NO_DISCARD static c_orm_error_t
+gcc_cov_fail_mutex_init(pthread_mutex_t *mutex,
+                        const pthread_mutexattr_t *attr) {
+  (void)mutex;
+  (void)attr;
+  return C_ORM_ERROR_BUSY;
+}
+
+/**
+ * @brief Mock POSIX mutex destroy callback destroying the underlying mutex and
+ * simulating a `C_ORM_ERROR_BUSY` status.
+ * @param mutex Initialized mutex pointer.
+ * @return C_ORM_ERROR_BUSY.
+ */
+NO_DISCARD static c_orm_error_t
+gcc_cov_fail_mutex_destroy(pthread_mutex_t *mutex) {
+  c_orm_error_t drc = C_ORM_OK;
+  if (gcc_cov_saved_destroy_ptr != NULL) {
+    drc = gcc_cov_saved_destroy_ptr(mutex);
+  }
+  return drc == C_ORM_OK ? C_ORM_ERROR_BUSY : drc;
+}
+#endif
+
+/**
+ * @brief Exercises POSIX `pthread_mutex_*` failure branches via NULL guards and
  * `PTHREAD_MUTEX_ERRORCHECK`, `c_orm_tmpfile` / `c_orm_setenv` /
  * `c_orm_unsetenv` failure paths, in-memory driver cell/DDL edge cases, and
  * SQLite incremental `c_orm_sqlite_blob_close` after row-deletion abort.
@@ -422,61 +505,112 @@ TEST test_posix_mutex_compat_memory_and_sqlite_blob_abort(void) {
 #if !defined(_WIN32) && !defined(_WIN64) && !defined(EMSCRIPTEN_NO_THREADS) && \
     !defined(C_ORM_NO_THREADS)
   {
-    pthread_mutex_t err_mtx;
-    pthread_mutex_t bad_mtx;
+    GccCovErrMutexGuard_t guard;
     pthread_mutexattr_t attr;
-    pthread_mutexattr_t bad_attr;
     int prc = 0;
 
-    /* 1. Invalid pthread_mutexattr_t -> pthread_mutex_init != 0 */
-    memset(&bad_attr, 0x7F, sizeof(bad_attr));
-    orc = c_orm_mutex_init_ptr(&bad_mtx, &bad_attr);
-    if (orc == C_ORM_OK) {
-      ASSERT_ENUM_EQ(C_ORM_OK, c_orm_mutex_destroy_ptr(&bad_mtx),
-                     c_orm_err_enum_str);
-    }
+    memset(&guard, 0, sizeof(guard));
+
+    /* 1. NULL mutex guards across init / lock / unlock / destroy wrappers */
+    ASSERT_ENUM_EQ(C_ORM_ERROR_BUSY, c_orm_mutex_init_ptr(NULL, NULL),
+                   c_orm_err_enum_str);
+    ASSERT_ENUM_EQ(C_ORM_ERROR_BUSY, c_orm_mutex_lock_ptr(NULL),
+                   c_orm_err_enum_str);
+    ASSERT_ENUM_EQ(C_ORM_ERROR_BUSY, c_orm_mutex_unlock_ptr(NULL),
+                   c_orm_err_enum_str);
+    ASSERT_ENUM_EQ(C_ORM_ERROR_BUSY, c_orm_mutex_destroy_ptr(NULL),
+                   c_orm_err_enum_str);
+
     prc = pthread_mutexattr_init(&attr);
     ASSERT_EQ_INT(0, prc);
     prc = pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ERRORCHECK);
     ASSERT_EQ_INT(0, prc);
-    orc = c_orm_mutex_init_ptr(&err_mtx, &attr);
-    ASSERT_ENUM_EQ(C_ORM_OK, orc, c_orm_err_enum_str);
+    orc = c_orm_mutex_init_ptr(&guard.mtx, &attr);
     prc = pthread_mutexattr_destroy(&attr);
     ASSERT_EQ_INT(0, prc);
-
-    /* Destroyed attr on macOS/BSD causes pthread_mutex_init to return EINVAL */
-    orc = c_orm_mutex_init_ptr(&bad_mtx, &attr);
-    if (orc == C_ORM_OK) {
-      ASSERT_ENUM_EQ(C_ORM_OK, c_orm_mutex_destroy_ptr(&bad_mtx),
-                     c_orm_err_enum_str);
-    }
+    ASSERT_ENUM_EQ(C_ORM_OK, orc, c_orm_err_enum_str);
+    guard.initialized = 1;
+    DEFER(cleanup_errcheck_mutex_cb, &guard);
 
     /* 2. Unlocking an unlocked ERRORCHECK mutex -> EPERM -> C_ORM_ERROR_BUSY */
-    orc = c_orm_mutex_unlock_ptr(&err_mtx);
+    orc = c_orm_mutex_unlock_ptr(&guard.mtx);
     ASSERT_ENUM_EQ(C_ORM_ERROR_BUSY, orc, c_orm_err_enum_str);
 
     /* Also exercise c_orm_mutex_unlock with c_orm_mock_cache_unlock_fail=1 when
      * urc != C_ORM_OK */
     c_orm_mock_cache_unlock_fail = 1;
-    orc = c_orm_mutex_unlock(&err_mtx);
+    orc = c_orm_mutex_unlock(&guard.mtx);
     c_orm_mock_cache_unlock_fail = 0;
     ASSERT_ENUM_EQ(C_ORM_ERROR_BUSY, orc, c_orm_err_enum_str);
 
     /* 3. Relocking an already-locked ERRORCHECK mutex -> EDEADLK */
-    orc = c_orm_mutex_lock_ptr(&err_mtx);
+    orc = c_orm_mutex_lock_ptr(&guard.mtx);
     ASSERT_ENUM_EQ(C_ORM_OK, orc, c_orm_err_enum_str);
-    orc = c_orm_mutex_lock_ptr(&err_mtx);
+    guard.locked = 1;
+    orc = c_orm_mutex_lock_ptr(&guard.mtx);
     ASSERT_ENUM_EQ(C_ORM_ERROR_BUSY, orc, c_orm_err_enum_str);
 
-    /* 4. Destroying a locked ERRORCHECK mutex -> EBUSY */
-    orc = c_orm_mutex_destroy_ptr(&err_mtx);
-    ASSERT_ENUM_EQ(C_ORM_ERROR_BUSY, orc, c_orm_err_enum_str);
+    /* 4. Clean unlock and destroy (avoiding POSIX UB of destroying a locked
+     * mutex, where musl/Emscripten returns 0 and leaves robust_list linked) */
+    ASSERT_ENUM_EQ(C_ORM_OK, c_orm_mutex_unlock_ptr(&guard.mtx),
+                   c_orm_err_enum_str);
+    guard.locked = 0;
+    ASSERT_ENUM_EQ(C_ORM_OK, c_orm_mutex_destroy_ptr(&guard.mtx),
+                   c_orm_err_enum_str);
+    guard.initialized = 0;
 
-    /* Clean unlock and destroy */
-    ASSERT_ENUM_EQ(C_ORM_OK, c_orm_mutex_unlock_ptr(&err_mtx),
-                   c_orm_err_enum_str);
-    ASSERT_ENUM_EQ(C_ORM_OK, c_orm_mutex_destroy_ptr(&err_mtx),
-                   c_orm_err_enum_str);
+    /* 5. Exercise c_orm_system_free failure percolation in c_orm_mutex_create
+     * and c_orm_mutex_destroy */
+    {
+      void *lk = NULL;
+      c_orm_malloc_fn_t orig_m = c_orm_malloc;
+      c_orm_realloc_fn_t orig_r = c_orm_realloc;
+      gcc_cov_mutex_init_fn_t orig_init_ptr = c_orm_mutex_init_ptr;
+      gcc_cov_mutex_op_fn_t orig_destroy_ptr = c_orm_mutex_destroy_ptr;
+
+      gcc_cov_saved_destroy_ptr = orig_destroy_ptr;
+      ASSERT_ENUM_EQ(
+          C_ORM_OK,
+          c_orm_set_allocators(orig_m, orig_r, gcc_cov_fail_after_free),
+          c_orm_err_enum_str);
+
+      c_orm_mock_cache_init_fail = 1;
+      orc = c_orm_mutex_create(&lk);
+      c_orm_mock_cache_init_fail = 0;
+      ASSERT_ENUM_EQ(C_ORM_ERROR_MEMORY, orc, c_orm_err_enum_str);
+      ASSERT_NULL(lk);
+
+      c_orm_mutex_init_ptr = gcc_cov_fail_mutex_init;
+      orc = c_orm_mutex_create(&lk);
+      c_orm_mutex_init_ptr = orig_init_ptr;
+      ASSERT_ENUM_EQ(C_ORM_ERROR_MEMORY, orc, c_orm_err_enum_str);
+      ASSERT_NULL(lk);
+
+      ASSERT_ENUM_EQ(C_ORM_OK, c_orm_reset_allocators(), c_orm_err_enum_str);
+      ASSERT_ENUM_EQ(C_ORM_OK, c_orm_mutex_create(&lk), c_orm_err_enum_str);
+      ASSERT_ENUM_EQ(
+          C_ORM_OK,
+          c_orm_set_allocators(orig_m, orig_r, gcc_cov_fail_after_free),
+          c_orm_err_enum_str);
+      c_orm_mutex_destroy_ptr = gcc_cov_fail_mutex_destroy;
+      orc = c_orm_mutex_destroy(lk);
+      c_orm_mutex_destroy_ptr = orig_destroy_ptr;
+      ASSERT_ENUM_EQ(C_ORM_ERROR_MEMORY, orc, c_orm_err_enum_str);
+
+      ASSERT_ENUM_EQ(C_ORM_OK, c_orm_reset_allocators(), c_orm_err_enum_str);
+      ASSERT_ENUM_EQ(C_ORM_OK, c_orm_mutex_create(&lk), c_orm_err_enum_str);
+      ASSERT_ENUM_EQ(
+          C_ORM_OK,
+          c_orm_set_allocators(orig_m, orig_r, gcc_cov_fail_after_free),
+          c_orm_err_enum_str);
+      c_orm_mock_cache_destroy_fail = 1;
+      orc = c_orm_mutex_destroy(lk);
+      c_orm_mock_cache_destroy_fail = 0;
+      ASSERT_ENUM_EQ(C_ORM_ERROR_MEMORY, orc, c_orm_err_enum_str);
+
+      ASSERT_ENUM_EQ(C_ORM_OK, c_orm_reset_allocators(), c_orm_err_enum_str);
+      gcc_cov_saved_destroy_ptr = NULL;
+    }
   }
 #endif
 
@@ -978,7 +1112,11 @@ TEST test_decimal_odbc_sql_openapi_and_copybook_branches(void) {
     /* Wire unpack space-filled PIC X(1) -> empty trimmed string into
      * C_ORM_TYPE_BOOL struct slot */
     {
+      /**
+       * @brief Fixture row holding a single non-nullable boolean wire slot.
+       */
       typedef struct BoolWireSlot {
+        /** @brief Decoded boolean byte flag. */
         unsigned char bflag;
       } BoolWireSlot_t;
       static const c_orm_column_meta_t bcol = {"bflag",
