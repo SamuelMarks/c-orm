@@ -205,7 +205,7 @@ TEST test_abstract_hydrate(void) {
 
   ASSERT_EQ(0, cdd_c_abstract_get(&astruct, "ratio", &out_val));
   ASSERT_EQ(CDD_C_VARIANT_TYPE_FLOAT, out_val->type);
-  ASSERT_EQ(3.14159, out_val->value.f_val);
+  ASSERT_IN_RANGE(3.14159, out_val->value.f_val, 1e-6);
 
   ASSERT_EQ(0, cdd_c_abstract_get(&astruct, "greeting", &out_val));
   ASSERT_EQ(CDD_C_VARIANT_TYPE_STRING, out_val->type);
@@ -303,7 +303,7 @@ TEST test_abstract_struct_conversion2(void) {
   ASSERT_EQ(0,
             cdd_c_abstract_to_specific(&specific_out, &astruct_in, &meta, 1));
   ASSERT_EQ((((c_orm_int64_t)0x2) << 32) | 0x540BE400, specific_out.big_id);
-  ASSERT_EQ((float)3.14f, specific_out.small_ratio);
+  ASSERT_IN_RANGE(3.14, (double)specific_out.small_ratio, 1e-5);
   ASSERT_STR_EQ("Dynamic String Content", specific_out.dyn_str);
 
   /* Specific to Abstract */
@@ -379,7 +379,7 @@ TEST test_abstract_struct_conversion(void) {
   ASSERT_EQ(0,
             cdd_c_abstract_to_specific(&specific_out, &astruct_in, &meta, 1));
   ASSERT_EQ(10, specific_out.id);
-  ASSERT_EQ(5.5, specific_out.ratio);
+  ASSERT_IN_RANGE(5.5, specific_out.ratio, 1e-6);
   ASSERT_STR_EQ("Hello", specific_out.greeting);
 
   /* Specific to Abstract */
@@ -513,7 +513,7 @@ TEST test_mock_driver_specific_struct_hydration(void) {
   /* Verify bindings mapped through generically into strict specific struct
    * memory */
   ASSERT_EQ(99, specific_out.id);
-  ASSERT_EQ(1.234, specific_out.ratio);
+  ASSERT_IN_RANGE(1.234, specific_out.ratio, 1e-6);
   ASSERT_STR_EQ("Mock Driver", specific_out.greeting);
 
   PASS();
@@ -1220,7 +1220,7 @@ TEST test_hydrate_null(void) {
     } else if (types[i] == SQL_TYPE_FLOAT || types[i] == SQL_TYPE_DOUBLE ||
                types[i] == SQL_TYPE_DECIMAL) {
       ASSERT_EQ(CDD_C_VARIANT_TYPE_FLOAT, out_val->type);
-      ASSERT_EQ(2.5, out_val->value.f_val);
+      ASSERT_IN_RANGE(2.5, out_val->value.f_val, 1e-6);
     } else if (types[i] == SQL_TYPE_BLOB) {
       ASSERT_EQ(CDD_C_VARIANT_TYPE_BLOB, out_val->type);
       ASSERT_EQ(3U, (unsigned int)out_val->value.b_val.size);

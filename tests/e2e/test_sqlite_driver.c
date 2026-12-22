@@ -376,7 +376,7 @@ TEST test_c_orm_sqlite_operations_errors(void) {
   ASSERT_EQ(C_ORM_ERROR_TYPE_MISMATCH, vtable->get_double(query, 0, &dbl));
   ASSERT_EQ(C_ORM_OK,
             vtable->get_double(query, 1, &dbl)); /* Widens SQLITE_INTEGER 1 */
-  ASSERT_EQ(1.0, dbl);
+  ASSERT_IN_RANGE(1.0, dbl, 1e-6);
   ASSERT_EQ(C_ORM_ERROR_TYPE_MISMATCH, vtable->get_string(query, 1, &str));
   ASSERT_EQ(C_ORM_ERROR_TYPE_MISMATCH,
             vtable->get_blob(query, 1, &blob, &size));
@@ -386,7 +386,7 @@ TEST test_c_orm_sqlite_operations_errors(void) {
   ASSERT_EQ(C_ORM_OK, vtable->get_int64(query, 3, &i64));
   ASSERT_EQ(0, i64);
   ASSERT_EQ(C_ORM_OK, vtable->get_double(query, 3, &dbl));
-  ASSERT_EQ(0.0, dbl);
+  ASSERT_IN_RANGE(0.0, dbl, 1e-6);
   ASSERT_EQ(C_ORM_OK, vtable->get_string(query, 3, &str));
   ASSERT_EQ(NULL, str);
   ASSERT_EQ(C_ORM_OK, vtable->get_blob(query, 3, &blob, &size));

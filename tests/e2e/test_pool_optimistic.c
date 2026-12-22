@@ -167,7 +167,7 @@ TEST test_pool_lifecycle_and_validation(void) {
     ASSERT_EQ(0U, tel.active_connections);
     ASSERT_EQ(1U, tel.idle_connections);
     ASSERT_EQ(0U, tel.exhaustion_count);
-    ASSERT_EQ(0.0, tel.average_wait_time_ms);
+    ASSERT_IN_RANGE(0.0, tel.average_wait_time_ms, 1e-6);
   }
   ASSERT_EQ(C_ORM_OK, c_orm_pool_acquire(pool_long, &db1));
   db1->telemetry.slow_queries_logged = 3;

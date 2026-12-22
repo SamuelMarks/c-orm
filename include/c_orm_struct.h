@@ -400,11 +400,13 @@ extern "C" {
 
 #define C_ORM_STRUCT_WITH_RELATIONS(STRUCT_NAME, FIELDS_MACRO,                 \
                                     RELATIONS_MACRO)                           \
-  RELATIONS_MACRO(C_ORM_RELATION_FWD_ALL, STRUCT_NAME)                         \
   struct STRUCT_NAME {                                                         \
     FIELDS_MACRO(C_ORM_FIELD_DEF, STRUCT_NAME)                                 \
     RELATIONS_MACRO(C_ORM_RELATION_DEF_ALL, STRUCT_NAME)                       \
   };                                                                           \
+  extern const c_orm_column_meta_t STRUCT_NAME##_columns[];                    \
+  extern const c_orm_relation_meta_t STRUCT_NAME##_relations[];                \
+  extern const c_orm_table_meta_t STRUCT_NAME##_meta;                          \
   const c_orm_column_meta_t STRUCT_NAME##_columns[] = {                        \
       FIELDS_MACRO(C_ORM_FIELD_META, STRUCT_NAME)};                            \
   const c_orm_relation_meta_t STRUCT_NAME##_relations[] = {                    \

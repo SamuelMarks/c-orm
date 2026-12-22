@@ -359,10 +359,15 @@ elseif(_C_ORM_IS_GNU_FRONTEND)
         -Wmissing-prototypes
         -Wstrict-prototypes
         -Wold-style-definition
+        -Wredundant-decls
+        -Winit-self
+        -Wvla
         -Wwrite-strings
         -Wshadow
         -Wundef
         -Wformat=2
+        -Wformat-security
+        -Wfloat-equal
         -Wpointer-arith
         -Wnested-externs
         -Wcast-qual

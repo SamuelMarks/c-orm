@@ -118,9 +118,9 @@ TEST test_spatial_crud(void) {
   err = c_orm_find_by_id_int32(db, &SpatialModel_meta, 1, &fetched);
   ASSERT_EQ_FMT(C_ORM_OK, err, "%d");
 
-  ASSERT_EQ_FMT(42.5, fetched.point.x, "%f");
-  ASSERT_EQ_FMT(-71.2, fetched.point.y, "%f");
-  ASSERT_EQ_FMT(3.14159, fetched.dval, "%f");
+  ASSERT_IN_RANGE(42.5, fetched.point.x, 1e-6);
+  ASSERT_IN_RANGE(-71.2, fetched.point.y, 1e-6);
+  ASSERT_IN_RANGE(3.14159, fetched.dval, 1e-6);
   ASSERT(fetched.data.data != NULL);
   ASSERT_EQ_FMT((unsigned long)5, (unsigned long)fetched.data.size, "%lu");
   ASSERT_STR_EQ("abcd", (char *)fetched.data.data);
@@ -128,12 +128,12 @@ TEST test_spatial_crud(void) {
   ASSERT_EQ_FMT((unsigned long)3, (unsigned long)fetched.polygon.num_points,
                 "%lu");
   ASSERT(fetched.polygon.points != NULL);
-  ASSERT_EQ_FMT(1.0, fetched.polygon.points[1].x, "%f");
+  ASSERT_IN_RANGE(1.0, fetched.polygon.points[1].x, 1e-6);
 
   ASSERT(fetched.fval > 1.233f);
   ASSERT(fetched.fval < 1.235f);
   ASSERT(fetched.ndval != NULL);
-  ASSERT_EQ_FMT(5.5, *fetched.ndval, "%f");
+  ASSERT_IN_RANGE(5.5, *fetched.ndval, 1e-6);
 
   sm.point.x = 99.9;
   err = c_orm_update(db, &SpatialModel_meta, &sm);
@@ -150,7 +150,7 @@ TEST test_spatial_crud(void) {
   memset(&fetched, 0, sizeof(fetched));
   err = c_orm_find_by_id_int32(db, &SpatialModel_meta, 1, &fetched);
   ASSERT_EQ_FMT(C_ORM_OK, err, "%d");
-  ASSERT_EQ_FMT(99.9, fetched.point.x, "%f");
+  ASSERT_IN_RANGE(99.9, fetched.point.x, 1e-6);
 
   ASSERT_EQ(C_ORM_OK, c_orm_system_free(sm.polygon.points));
   ASSERT_EQ(C_ORM_OK, c_orm_system_free(fetched.polygon.points));

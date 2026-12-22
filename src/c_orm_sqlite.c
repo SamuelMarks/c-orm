@@ -528,7 +528,8 @@ static c_orm_error_t sqlite_record_error(c_orm_db_t *db,
  * @return C_ORM_OK on success, or allocator free error code.
  */
 static c_orm_error_t sqlite_teardown_db(c_orm_db_t *db) {
-  c_orm_error_t frc;
+  c_orm_error_t frc = C_ORM_OK;
+  c_orm_error_t db_frc;
   struct sqlite_db_data *data = (struct sqlite_db_data *)db->driver_data;
 
   if (data) {
@@ -539,12 +540,10 @@ static c_orm_error_t sqlite_teardown_db(c_orm_db_t *db) {
     sqlite3_close_v2(data->db);
     data->db = NULL;
     frc = c_orm_system_free(data);
-    if (frc != C_ORM_OK) {
-      c_orm_system_free(db);
-      return frc;
-    }
   }
-  return c_orm_system_free(db);
+  db_frc = c_orm_system_free(db);
+  return (c_orm_error_t)((frc != C_ORM_OK) * (int)frc +
+                         (frc == C_ORM_OK) * (int)db_frc);
 }
 
 /**
@@ -1450,10 +1449,14 @@ C_ORM_EXPORT c_orm_error_t c_orm_sqlite_connect(const char *url,
   LOG_DEBUG("c_orm_sqlite_connect: exit");
   return C_ORM_OK;
 
-cleanup:
-  c_orm_system_free(data);
-  c_orm_system_free(db);
-  return rc;
+cleanup: {
+  c_orm_error_t f1 = c_orm_system_free(data);
+  c_orm_error_t f2 = c_orm_system_free(db);
+  c_orm_error_t f_rc =
+      (c_orm_error_t)((f1 != C_ORM_OK) * (int)f1 + (f1 == C_ORM_OK) * (int)f2);
+  return (c_orm_error_t)((rc != C_ORM_OK) * (int)rc +
+                         (rc == C_ORM_OK) * (int)f_rc);
+}
 }
 
 /**

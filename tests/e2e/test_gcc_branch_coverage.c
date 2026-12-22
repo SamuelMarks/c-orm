@@ -56,7 +56,7 @@ extern "C" {
 #endif /* __cplusplus */
 
 #if !defined(_WIN32) && !defined(_WIN64) && !defined(EMSCRIPTEN_NO_THREADS) && \
-    !defined(C_ORM_NO_THREADS)
+    !defined(C_ORM_NO_THREADS) && defined(C_ORM_TEST_ALLOCATOR)
 /**
  * @brief Function pointer type for POSIX mutex initialization hook.
  */
@@ -76,8 +76,6 @@ C_ORM_EXPORT extern gcc_cov_mutex_op_fn_t c_orm_mutex_lock_ptr;
 C_ORM_EXPORT extern gcc_cov_mutex_op_fn_t c_orm_mutex_unlock_ptr;
 /** @brief Exported test hook for cache pthread_mutex_destroy. */
 C_ORM_EXPORT extern gcc_cov_mutex_op_fn_t c_orm_mutex_destroy_ptr;
-/** @brief Exported test flag forcing cache mutex unlock failure path. */
-C_ORM_EXPORT extern int c_orm_mock_cache_unlock_fail;
 #endif
 
 /* ==========================================================================
@@ -407,11 +405,11 @@ TEST test_api_escape_soft_delete_bool_and_hydrate_cap(void) {
  * ========================================================================== */
 
 #if !defined(_WIN32) && !defined(_WIN64) && !defined(EMSCRIPTEN_NO_THREADS) && \
-    !defined(C_ORM_NO_THREADS)
+    !defined(C_ORM_NO_THREADS) && defined(C_ORM_TEST_ALLOCATOR)
 /**
- * @brief Scoped holder ensuring a stack-allocated `PTHREAD_MUTEX_ERRORCHECK`
- * mutex is unlocked and destroyed before its stack frame unwinds (preventing
- * dangling `self->robust_list.head` stack nodes on musl/Emscripten).
+ * @brief Static-duration holder ensuring the `PTHREAD_MUTEX_ERRORCHECK` test
+ * mutex outlives the test stack frame when `greatest_test_post` drains `DEFER`
+ * callbacks (and never leaves a dangling stack node in musl `robust_list`).
  */
 typedef struct GccCovErrMutexGuard {
   /** @brief Underlying POSIX error-checking mutex. */
@@ -421,6 +419,10 @@ typedef struct GccCovErrMutexGuard {
   /** @brief Non-zero while `mtx` is owned by the active test thread. */
   int locked;
 } GccCovErrMutexGuard_t;
+
+/** @brief Static-duration instance passed to `DEFER(cleanup_errcheck_mutex_cb,
+ * ...)`. */
+static GccCovErrMutexGuard_t gcc_cov_err_mutex_guard;
 
 /**
  * @brief LIFO `DEFER` callback unlocking (if still held) and destroying a
@@ -503,13 +505,13 @@ TEST test_posix_mutex_compat_memory_and_sqlite_blob_abort(void) {
   c_orm_error_t orc = C_ORM_OK;
 
 #if !defined(_WIN32) && !defined(_WIN64) && !defined(EMSCRIPTEN_NO_THREADS) && \
-    !defined(C_ORM_NO_THREADS)
+    !defined(C_ORM_NO_THREADS) && defined(C_ORM_TEST_ALLOCATOR)
   {
-    GccCovErrMutexGuard_t guard;
     pthread_mutexattr_t attr;
     int prc = 0;
 
-    memset(&guard, 0, sizeof(guard));
+    TRY(cleanup_errcheck_mutex_cb(&gcc_cov_err_mutex_guard));
+    memset(&gcc_cov_err_mutex_guard, 0, sizeof(gcc_cov_err_mutex_guard));
 
     /* 1. NULL mutex guards across init / lock / unlock / destroy wrappers */
     ASSERT_ENUM_EQ(C_ORM_ERROR_BUSY, c_orm_mutex_init_ptr(NULL, NULL),
@@ -525,39 +527,41 @@ TEST test_posix_mutex_compat_memory_and_sqlite_blob_abort(void) {
     ASSERT_EQ_INT(0, prc);
     prc = pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ERRORCHECK);
     ASSERT_EQ_INT(0, prc);
-    orc = c_orm_mutex_init_ptr(&guard.mtx, &attr);
+    orc = c_orm_mutex_init_ptr(&gcc_cov_err_mutex_guard.mtx, &attr);
     prc = pthread_mutexattr_destroy(&attr);
     ASSERT_EQ_INT(0, prc);
     ASSERT_ENUM_EQ(C_ORM_OK, orc, c_orm_err_enum_str);
-    guard.initialized = 1;
-    DEFER(cleanup_errcheck_mutex_cb, &guard);
+    gcc_cov_err_mutex_guard.initialized = 1;
+    DEFER(cleanup_errcheck_mutex_cb, &gcc_cov_err_mutex_guard);
 
     /* 2. Unlocking an unlocked ERRORCHECK mutex -> EPERM -> C_ORM_ERROR_BUSY */
-    orc = c_orm_mutex_unlock_ptr(&guard.mtx);
+    orc = c_orm_mutex_unlock_ptr(&gcc_cov_err_mutex_guard.mtx);
     ASSERT_ENUM_EQ(C_ORM_ERROR_BUSY, orc, c_orm_err_enum_str);
 
     /* Also exercise c_orm_mutex_unlock with c_orm_mock_cache_unlock_fail=1 when
      * urc != C_ORM_OK */
     c_orm_mock_cache_unlock_fail = 1;
-    orc = c_orm_mutex_unlock(&guard.mtx);
+    orc = c_orm_mutex_unlock(&gcc_cov_err_mutex_guard.mtx);
     c_orm_mock_cache_unlock_fail = 0;
     ASSERT_ENUM_EQ(C_ORM_ERROR_BUSY, orc, c_orm_err_enum_str);
 
     /* 3. Relocking an already-locked ERRORCHECK mutex -> EDEADLK */
-    orc = c_orm_mutex_lock_ptr(&guard.mtx);
+    orc = c_orm_mutex_lock_ptr(&gcc_cov_err_mutex_guard.mtx);
     ASSERT_ENUM_EQ(C_ORM_OK, orc, c_orm_err_enum_str);
-    guard.locked = 1;
-    orc = c_orm_mutex_lock_ptr(&guard.mtx);
+    gcc_cov_err_mutex_guard.locked = 1;
+    orc = c_orm_mutex_lock_ptr(&gcc_cov_err_mutex_guard.mtx);
     ASSERT_ENUM_EQ(C_ORM_ERROR_BUSY, orc, c_orm_err_enum_str);
 
     /* 4. Clean unlock and destroy (avoiding POSIX UB of destroying a locked
      * mutex, where musl/Emscripten returns 0 and leaves robust_list linked) */
-    ASSERT_ENUM_EQ(C_ORM_OK, c_orm_mutex_unlock_ptr(&guard.mtx),
+    ASSERT_ENUM_EQ(C_ORM_OK,
+                   c_orm_mutex_unlock_ptr(&gcc_cov_err_mutex_guard.mtx),
                    c_orm_err_enum_str);
-    guard.locked = 0;
-    ASSERT_ENUM_EQ(C_ORM_OK, c_orm_mutex_destroy_ptr(&guard.mtx),
+    gcc_cov_err_mutex_guard.locked = 0;
+    ASSERT_ENUM_EQ(C_ORM_OK,
+                   c_orm_mutex_destroy_ptr(&gcc_cov_err_mutex_guard.mtx),
                    c_orm_err_enum_str);
-    guard.initialized = 0;
+    gcc_cov_err_mutex_guard.initialized = 0;
 
     /* 5. Exercise c_orm_system_free failure percolation in c_orm_mutex_create
      * and c_orm_mutex_destroy */

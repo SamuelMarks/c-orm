@@ -1576,8 +1576,8 @@ enum greatest_test_res test_point_polygon_secure_coverage(void) {
   test_api_g_step_count = 0;
 
   ASSERT_EQ(C_ORM_OK, c_orm_hydrate_row(&local_db, q, &meta, &geo_obj));
-  ASSERT_EQ(1.23, geo_obj.pt.x);
-  ASSERT_EQ(4.56, geo_obj.pt.y);
+  ASSERT_IN_RANGE(1.23, geo_obj.pt.x, 1e-6);
+  ASSERT_IN_RANGE(4.56, geo_obj.pt.y, 1e-6);
 
   ASSERT_EQ(C_ORM_OK, c_orm_free(geo_obj.poly.points));
   geo_obj.poly.points = NULL;

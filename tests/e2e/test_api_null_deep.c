@@ -984,13 +984,13 @@ enum greatest_test_res test_attach_detach_sync_coverage(void) {
   child.f_val = 5.0f;
   ASSERT_EQ(C_ORM_OK,
             c_orm_detach(&test_api_g_db, &p_meta, &parent, "children", &child));
-  ASSERT_EQ(0.0f, child.f_val);
+  ASSERT_IN_RANGE(0.0, (double)child.f_val, 1e-6);
 
   rels[0].foreign_key = "d_val";
   child.d_val = 10.0;
   ASSERT_EQ(C_ORM_OK,
             c_orm_detach(&test_api_g_db, &p_meta, &parent, "children", &child));
-  ASSERT_EQ(0.0, child.d_val);
+  ASSERT_IN_RANGE(0.0, child.d_val, 1e-6);
 
   /* 10. Test set_int_field with fk64 (INT64 nullable allocating and non-null)
    */

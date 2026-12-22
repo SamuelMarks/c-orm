@@ -814,9 +814,11 @@ cdd_c_abstract_struct_from_json(const char *json,
       variant.value.s_val = val->string_val;
     } else if (val->type == JSONNumber) {
       double num = val->number_val;
-      if (num == (double)((c_orm_int64_t)num)) {
+      c_orm_int64_t iv = (c_orm_int64_t)num;
+      double roundtrip = (double)iv;
+      if (((num < roundtrip) | (num > roundtrip)) == 0) {
         variant.type = CDD_C_VARIANT_TYPE_INT;
-        variant.value.i_val = (c_orm_int64_t)num;
+        variant.value.i_val = iv;
       } else {
         variant.type = CDD_C_VARIANT_TYPE_FLOAT;
         variant.value.f_val = num;

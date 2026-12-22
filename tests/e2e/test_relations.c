@@ -755,6 +755,17 @@ TEST test_c_orm_lazy_load_paginated(void) {
   PASS();
 }
 
+#define ROLE_FIELDS(X, S)                                                      \
+  X(S, C_ORM_TYPE_INT32, int32_t, id)                                          \
+  X(S, C_ORM_TYPE_STRING, char *, name)
+
+/**
+ * @brief Role model struct.
+ * @var id Role identifier
+ * @var name Role name
+ */
+C_ORM_STRUCT(Role, ROLE_FIELDS)
+
 #define USER_WITH_ROLES_RELS(X, S)                                             \
   C_ORM_MANY_TO_MANY_CASCADE(X, S, Role, roles, "id", "id", "user_roles",      \
                              "user_id", "role_id", C_ORM_CASCADE_DELETE,       \
@@ -767,17 +778,6 @@ TEST test_c_orm_lazy_load_paginated(void) {
  * @var roles Roles relation collection
  */
 C_ORM_STRUCT_WITH_RELATIONS(UserWithRoles, USER_FIELDS, USER_WITH_ROLES_RELS)
-
-#define ROLE_FIELDS(X, S)                                                      \
-  X(S, C_ORM_TYPE_INT32, int32_t, id)                                          \
-  X(S, C_ORM_TYPE_STRING, char *, name)
-
-/**
- * @brief Role model struct.
- * @var id Role identifier
- * @var name Role name
- */
-C_ORM_STRUCT(Role, ROLE_FIELDS)
 
 /**
  * @brief Tests many-to-many relationship cascade deletion through join table.
